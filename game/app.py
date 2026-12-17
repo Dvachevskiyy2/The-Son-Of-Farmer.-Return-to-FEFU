@@ -1,0 +1,158 @@
+"""Окно, меню, переходы и основной цикл."""
+
+import random
+
+import pygame
+
+from .assets import Assets
+from .config import HZ, SIZE
+from .render import GOLD, WHITE, Renderer
+from .world import World, controls
+
+FPS_OPTIONS = (30, 60, 120)
+
+
+class Simulation:
+    """Накапливаем время в тысячных долях шага без округления 1000 / 60."""
+
+    def __init__(self):
+        self.world = World()
+        self.pending = 0
+
+    def advance(self, elapsed_ms, movement, aim):
+        # После долгой приостановки не проигрываем целиком пропущенный бой.
+        self.pending += min(elapsed_ms, 250) * HZ
+        while self.pending >= 1000:
+            self.pending -= 1000
+            result = self.world.step(movement, aim)
+            if result:
+                self.pending = 0
+                return result
+        return None
+
+
+class App:
+    def __init__(self):
+        self.screen = pygame.display.set_mode((SIZE, SIZE))
+        pygame.display.set_caption("The Son of Farmer. Return to FEFU")
+        self.assets = Assets()
+        self.view = Renderer(self.screen, self.assets)
+        self.clock = pygame.time.Clock()
+        self.fps = 60
+        self.transitions = True
+
+    def dissolve(self, image, duration, opening=True):
+        if not self.transitions:
+            return
+        grid = 50
+        mask = pygame.Surface((grid, grid), pygame.SRCALPHA)
+        stagger = [random.random() * 0.75 for _ in range(grid * grid)]
+        start = pygame.time.get_ticks()
+        while True:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    raise SystemExit
+                if event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+                    return
+            progress = (pygame.time.get_ticks() - start) / duration
+            if progress >= 1:
+                return
+            for i, delay in enumerate(stagger):
+                opacity = min(255, max(0, int((progress - delay) * 1020)))
+                mask.set_at((i % grid, i // grid), (0, 0, 0, 255 - opacity if opening else opacity))
+            self.screen.blit(image, (0, 0))
+            self.screen.blit(pygame.transform.scale(mask, self.screen.get_size()), (0, 0))
+            pygame.display.flip()
+            self.clock.tick(self.fps)
+
+    def menu(self, background, buttons, title=None, escape="quit"):
+        while True:
+            self.screen.blit(background, (0, 0))
+            if title:
+                panel = pygame.Rect(160, 200, 480, 400)
+                pygame.draw.rect(self.screen, (36, 25, 18), panel, border_radius=14)
+                pygame.draw.rect(self.screen, (175, 130, 75), panel, 3, border_radius=14)
+                self.view.label(title, (400, 262), GOLD, large=True)
+            for _, label, rect in buttons:
+                hover = rect.collidepoint(pygame.mouse.get_pos())
+                pygame.draw.rect(self.screen, (91, 56, 23) if hover else (32, 21, 14), rect, border_radius=6)
+                pygame.draw.rect(self.screen, GOLD if hover else (156, 122, 76), rect, 2, border_radius=6)
+                self.view.label(label, rect.center, GOLD if hover else WHITE)
+            pygame.display.flip()
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    return "quit"
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    return escape
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    for action, _, rect in buttons:
+                        if rect.collidepoint(event.pos):
+                            return action
+            self.clock.tick(self.fps)
+
+    def settings(self):
+        while True:
+            value = "вкл" if self.transitions else "выкл"
+            action = self.menu(self.assets.title, [
+                ("fps", f"Лимит FPS  ·  {self.fps}", pygame.Rect(220, 320, 360, 58)),
+                ("effects", f"Переходы  ·  {value}", pygame.Rect(220, 400, 360, 58)),
+                ("menu", "Назад", pygame.Rect(220, 500, 360, 58)),
+            ], "Настройки", escape="menu")
+            if action == "fps":
+                self.fps = FPS_OPTIONS[(FPS_OPTIONS.index(self.fps) + 1) % len(FPS_OPTIONS)]
+            elif action == "effects":
+                self.transitions = not self.transitions
+            else:
+                return action
+
+    def play(self):
+        game = Simulation()
+        self.view.draw(game.world)
+        pygame.display.flip()
+        self.clock.tick()
+        while True:
+            elapsed = self.clock.tick(self.fps)
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    return "quit"
+            result = game.advance(elapsed, *controls(pygame.key.get_pressed()))
+            if result == "dead":
+                return self.menu(self.screen.copy(), [
+                    ("play", "Начать заново", pygame.Rect(245, 330, 310, 64)),
+                    ("quit", "Выйти", pygame.Rect(245, 420, 310, 64)),
+                ], "Вы проиграли")
+            if result in ("transition", "win"):
+                self.dissolve(self.screen.copy(), 500, opening=False)
+                if result == "win":
+                    self.dissolve(self.assets.ending, 3000)
+                    return self.menu(self.assets.ending, [
+                        ("quit", "ВЫЙТИ", pygame.Rect(285, 720, 230, 55)),
+                    ])
+                self.view.draw(game.world)
+                self.dissolve(self.screen.copy(), 500)
+                self.clock.tick()
+            self.view.draw(game.world)
+            pygame.display.flip()
+
+    def run(self):
+        self.dissolve(self.assets.title, 4000)
+        state = "menu"
+        while state != "quit":
+            if state == "menu":
+                state = self.menu(self.assets.title, [
+                    ("play", "ИГРАТЬ", pygame.Rect(542, 580, 230, 55)),
+                    ("settings", "НАСТРОЙКИ", pygame.Rect(542, 652, 230, 55)),
+                    ("quit", "ВЫХОД", pygame.Rect(542, 724, 230, 55)),
+                ])
+            elif state == "settings":
+                state = self.settings()
+            elif state == "play":
+                state = self.play()
+
+
+def main():
+    pygame.init()
+    try:
+        App().run()
+    finally:
+        pygame.quit()
