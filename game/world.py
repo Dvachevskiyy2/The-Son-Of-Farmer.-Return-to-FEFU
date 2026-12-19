@@ -8,6 +8,7 @@ from pygame import Vector2
 from .actors import (
     Bee, Boss, Chicken, Cow, Goat, Hive, Kit, Pig, Player, Rabbit, Ram, Rooster,
 )
+from .market import Secret
 from .config import (
     DOOR_DEPTH, DOOR_WIDTH, FINAL_ROOM, HEAL_CHANCE, HZ, PROTECTION,
     ROOM_MARGINS, SIZE,
@@ -52,6 +53,7 @@ class World:
     def __init__(self):
         self.player = Player()
         self.sounds = []
+        self.secret_rooms = {random.choice((1, 2)): "cellar", random.choice((3, 4)): "study"}
         self.enter(1)
 
     def enter(self, room, entry=None):
@@ -60,6 +62,12 @@ class World:
         self.bounds = pygame.Rect(margin, margin, SIZE - 2 * margin, SIZE - 2 * margin)
         self.cover = [Block(pos, i % 2) for i, pos in enumerate(LAYOUTS[room - 1])]
         self.player.cover = self.cover
+        self.coins = []
+        self.secret = None
+        self.hatch = None
+        self.hidden = None
+        if room in self.secret_rooms:
+            self.hidden = random.choice([block for block in self.cover if not block.hay])
         self.drops = []
         self.banner = ""
         self.banner_ticks = 0
@@ -150,6 +158,32 @@ class World:
                 self.sounds.append("hit")
         self.drops = [(pos, delay - 1) for pos, delay in self.drops if delay > 1]
 
+    def update_coins(self):
+        total = 0
+        for coin in self.coins[:]:
+            pos, value = coin
+            delta = self.player.pos - pos
+            if not self.enemies or delta.length() <= 45:
+                total += value
+                self.coins.remove(coin)
+            elif delta.length() < 130:
+                pos += delta.normalize() * 9
+        if total:
+            self.player.money += total
+            self.sounds.append("coin")
+            self.effects.append(("coin", self.player.rect.center, 42, total))
+
+    def near_hatch(self):
+        return self.hatch is not None and self.player.pos.distance_to(self.hatch) <= 88
+
+    def visit_secret(self):
+        if self.enemies or not self.near_hatch():
+            return None
+        if self.secret is None:
+            self.secret = Secret(self.player, self.secret_rooms[self.room])
+        self.secret.pos.update(400, 523)
+        return self.secret
+
     def resolve_shots(self):
         for shot in self.shots[:]:
             for enemy in self.enemies:
@@ -164,6 +198,8 @@ class World:
                 self.sounds.append("hit")
                 if enemy.hp <= 0:
                     self.enemies.remove(enemy)
+                    if self.room != FINAL_ROOM and not isinstance(enemy, Bee):
+                        self.coins.append((enemy.pos.copy(), 5 + enemy.max_hp * 2))
                     if isinstance(enemy, Boss):
                         self.hostile.clear()
                         self.enemies.clear()
@@ -195,6 +231,9 @@ class World:
         else:
             self.exit_side = random.choice(tuple(OPPOSITE))
         self.door = doorway(self.bounds, self.exit_side)
+        if self.hidden is not None:
+            self.banner = "Разбей мерцающий ящик" if self.hatch is None else "Открыт тайник"
+            self.banner_ticks = 3 * HZ
 
     def step(self, movement, aim):
         self.ticks += 1
@@ -238,6 +277,12 @@ class World:
             if block.hp <= 0:
                 self.effects.append(("burst", block.rect.center, 18, 0))
                 self.cover.remove(block)
+                if block is self.hidden:
+                    self.hatch = block.rect.center
+                    self.sounds.append("reward")
+                    self.banner = "Под ящиком люк!"
+                    self.banner_ticks = 100
+        self.update_coins()
 
         if any(e.rect.colliderect(player.rect) for e in self.enemies):
             player.hit()

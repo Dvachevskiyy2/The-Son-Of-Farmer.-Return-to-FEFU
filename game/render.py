@@ -4,6 +4,7 @@ import pygame
 
 from .actors import Boss, Charger
 from .farm_art import add_sprites
+from .market_view import coin
 from .rewards import ITEMS, TIERS
 from math import cos, sin
 from .config import FINAL_ROOM, HZ, SIZE
@@ -80,8 +81,23 @@ class Renderer:
 
     def arena(self, world):
         screen = self.screen
+        if world.hatch:
+            hatch = pygame.Rect(0, 0, 74, 62)
+            hatch.center = world.hatch
+            pygame.draw.rect(screen, "#281923", hatch)
+            pygame.draw.rect(screen, GOLD, hatch, 4)
+            for y in range(hatch.top + 10, hatch.bottom - 5, 14):
+                pygame.draw.rect(screen, "#bb8153", (hatch.x+10, y, 54, 6))
         for block in world.cover:
             screen.blit(self.assets.cover[block.hay], block.rect)
+            if block is world.hidden:
+                x, y = block.rect.midtop
+                for i in range(3):
+                    t = (world.ticks + i*19) % 60
+                    px, py = x + (i-1)*21, y + 9 - t//2
+                    size = 2 + min(t, 60-t)//5
+                    pygame.draw.line(screen, GOLD, (px-size, py), (px+size, py), 3)
+                    pygame.draw.line(screen, WHITE, (px, py-size), (px, py+size), 3)
             if block.hp == 1:
                 x, y = block.rect.midtop
                 pygame.draw.lines(screen, (73, 34, 19), False,
@@ -129,6 +145,8 @@ class Renderer:
             pygame.draw.rect(screen, BLACK, rect, 1)
             pygame.draw.rect(screen, RED, rect.inflate(-8, -18))
             pygame.draw.rect(screen, RED, rect.inflate(-18, -8))
+        for pos, _ in world.coins:
+            coin(screen, pos)
         if world.door is not None:
             draw_door(screen, world)
         for enemy in world.enemies:
@@ -145,6 +163,16 @@ class Renderer:
         self.effects(world)
         self.hud(world)
         self.status(world.player)
+        if world.room < FINAL_ROOM:
+            pygame.draw.rect(screen, (44, 30, 21), (644, 5, 150, 39), border_radius=6)
+            coin(screen, (666, 23))
+            self.text(f"{player.money} руб.", (735, 24), GOLD)
+        if world.near_hatch():
+            prompt = "Сначала зачисти комнату" if world.enemies else "E   Спуститься в тайник"
+            if world.secret and world.secret.claimed is not None:
+                prompt = "Тайник уже обыскан"
+            pygame.draw.rect(screen, (43, 26, 21), (240, 696, 320, 38), border_radius=6)
+            self.text(prompt, (400, 715), GOLD)
         if world.banner_ticks:
             pygame.draw.rect(screen, (43, 26, 21), (210, 45, 380, 31), border_radius=6)
             self.label(world.banner, (400, 60), GOLD)
@@ -164,8 +192,9 @@ class Renderer:
             color = TIERS[item.tier][1]
             if key == "id" and player.revived:
                 color = (140, 140, 140)
-            x = 430 + i * 42
-            pygame.draw.rect(self.screen, (32, 21, 20), (x-18, 761, 36, 32), border_radius=6)
+            width = min(40, 246 // len(player.items))
+            x = 406 + width//2 + i * width
+            pygame.draw.rect(self.screen, (32, 21, 20), (x-width//2, 761, width-1, 32), border_radius=6)
             self.text(item.symbol, (x, 777), color)
         pygame.draw.rect(self.screen, (32, 21, 20), (659, 761, 129, 32), border_radius=6)
         self.text("Esc   Пауза", (723, 777))
@@ -173,7 +202,10 @@ class Renderer:
     def effects(self, world):
         for kind, pos, age, n in world.effects:
             x, y = pos
-            if kind == "hit":
+            if kind == "coin":
+                center = (max(54, min(746, x)), max(65, y - 93 + age))
+                self.text(f"+{n} руб.", center, GOLD)
+            elif kind == "hit":
                 center = (x, y - 64 + age)
                 self.text(f"−{n}", (x + 1, center[1] + 2), BLACK)
                 self.text(f"−{n}", center, GOLD)

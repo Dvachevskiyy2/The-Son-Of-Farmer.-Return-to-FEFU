@@ -6,6 +6,8 @@ import pygame
 
 from .assets import Assets
 from .audio import Audio
+from .market import Market, SHOP_ROOMS
+from .market_view import MarketView
 from .rewards import offer
 from .config import HZ, SIZE
 from .render import GOLD, WHITE, Renderer
@@ -43,6 +45,7 @@ class App:
         pygame.display.set_caption("The Son of Farmer. Return to FEFU")
         self.assets = Assets()
         self.view = Renderer(self.screen, self.assets)
+        self.market_view = MarketView(self.view)
         self.clock = pygame.time.Clock()
         self.fps = 60
         self.transitions = True
@@ -167,6 +170,51 @@ class App:
                         return True
             self.clock.tick(self.fps)
 
+    def shop(self, player):
+        market = Market(player)
+        while True:
+            buttons = self.market_view.shop(market, self.pointer(pygame.mouse.get_pos()))
+            self.present()
+            for event in self.events():
+                if event.type == pygame.QUIT:
+                    return False
+                action = None
+                if event.type == pygame.KEYDOWN:
+                    if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER):
+                        return True
+                    action = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2,
+                              pygame.K_r: 3}.get(event.key)
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    action = next((i for i, b in enumerate(buttons) if b.collidepoint(event.pos)), None)
+                if action == 4:
+                    return True
+                if action is not None:
+                    success = market.refresh() if action == 3 else market.buy(action)
+                    self.audio.play("buy" if success else "hit")
+                    break
+            self.clock.tick(self.fps)
+
+    def visit(self, room):
+        self.audio.play("reward")
+        self.clock.tick()
+        while True:
+            elapsed = self.clock.tick(self.fps)
+            for event in self.events():
+                if event.type == pygame.QUIT:
+                    return False
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        return True
+                    if event.key == pygame.K_e:
+                        result = room.interact()
+                        if result == "exit":
+                            return True
+                        if result:
+                            self.audio.play("buy")
+            room.move(controls(pygame.key.get_pressed())[0], elapsed)
+            self.market_view.secret(room)
+            self.present()
+
     def play(self):
         game = Simulation()
         self.view.draw(game.world)
@@ -180,6 +228,14 @@ class App:
                 if event.type == pygame.KEYDOWN:
                     if event.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
                         game.world.dash = True
+                    elif event.key == pygame.K_e:
+                        room = game.world.visit_secret()
+                        if room:
+                            if not self.visit(room):
+                                return "quit"
+                            self.clock.tick()
+                            elapsed = 0
+                            break
                     elif event.key == pygame.K_SPACE:
                         game.world.pulse = True
                     elif event.key == pygame.K_ESCAPE:
@@ -203,8 +259,11 @@ class App:
                     ("quit", "Выйти", pygame.Rect(245, 420, 310, 64)),
                 ], "Вы проиграли")
             if result in ("transition", "win"):
-                if result == "transition" and not self.reward(game.world.player):
-                    return "quit"
+                if result == "transition":
+                    if not self.reward(game.world.player):
+                        return "quit"
+                    if game.world.room - 1 in SHOP_ROOMS and not self.shop(game.world.player):
+                        return "quit"
                 self.dissolve(self.screen.copy(), 500, opening=False)
                 if result == "win":
                     self.dissolve(self.assets.ending, 3000)

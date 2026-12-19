@@ -76,6 +76,7 @@ class Player(Moving):
         super().__init__((SIZE // 2, SIZE // 2), (PLAYER_SIZE, PLAYER_SIZE))
         self.lives = self.max_lives = LIVES
         self.items = []
+        self.money = 0
         self.revived = False
         self.dash_ticks = self.dash_wait = self.burst = 0
         self.pulse_wait = 0
