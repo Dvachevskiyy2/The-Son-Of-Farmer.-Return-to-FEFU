@@ -5,7 +5,9 @@ import random
 import pygame
 from pygame import Vector2
 
-from .actors import Boss, Chicken, Cow, Goat, Pig, Player
+from .actors import (
+    Bee, Boss, Chicken, Cow, Goat, Hive, Kit, Pig, Player, Rabbit, Ram, Rooster,
+)
 from .config import (
     DOOR_DEPTH, DOOR_WIDTH, FINAL_ROOM, HEAL_CHANCE, HZ, PROTECTION,
     ROOM_MARGINS, SIZE,
@@ -13,11 +15,29 @@ from .config import (
 
 WAVES = (
     (Chicken,) * 5,
-    (Chicken,) * 4 + (Pig,) * 2,
-    (Chicken,) * 3 + (Pig, Goat) * 2,
-    (Chicken, Pig, Goat, Cow) * 2,
+    (Chicken, Chicken, Pig, Pig, Rabbit, Rooster),
+    (Chicken, Pig, Goat, Goat, Rabbit, Rooster, Hive),
+    (Chicken, Goat, Cow, Pig, Ram, Rooster, Hive, Rabbit),
 )
 OPPOSITE = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
+
+
+# Входы и две центральные дорожки всегда свободны.
+LAYOUTS = (
+    ((250, 550), (550, 250)),
+    ((250, 550), (550, 250), (250, 250)),
+    ((250, 250), (550, 250), (250, 550), (550, 550)),
+    ((235, 305), (565, 495), (285, 565), (515, 235)),
+    ((245, 245), (555, 245), (245, 555), (555, 555)),
+)
+
+
+class Block:
+    def __init__(self, center, hay):
+        self.rect = pygame.Rect(0, 0, 76, 64)
+        self.rect.center = center
+        self.hay = hay
+        self.hp = 2 if hay else 3
 
 
 def doorway(bounds, side):
@@ -38,6 +58,11 @@ class World:
         self.room = room
         margin = ROOM_MARGINS[room - 1]
         self.bounds = pygame.Rect(margin, margin, SIZE - 2 * margin, SIZE - 2 * margin)
+        self.cover = [Block(pos, i % 2) for i, pos in enumerate(LAYOUTS[room - 1])]
+        self.player.cover = self.cover
+        self.drops = []
+        self.banner = ""
+        self.banner_ticks = 0
         self.exit_side = None
         self.door = None
         self.shots = []
@@ -69,6 +94,8 @@ class World:
         for _ in range(100):
             rect.x = random.randint(self.bounds.left, self.bounds.right - rect.w)
             rect.y = random.randint(self.bounds.top, self.bounds.bottom - rect.h)
+            if any(rect.colliderect(block.rect) for block in self.cover):
+                continue
             distance = self.player.pos.distance_to(rect.center)
             overlaps = sum(rect.colliderect(enemy.rect) for enemy in self.enemies)
             if distance > 200 and not overlaps:
@@ -76,7 +103,52 @@ class World:
             score = min(distance, 200) - 100 * overlaps
             if score > best_score:
                 best, best_score = rect.center, score
-        return best
+        return best or self.bounds.center
+
+    def advance_shots(self, shots):
+        active = []
+        for shot in shots:
+            if not shot.advance():
+                continue
+            for block in self.cover:
+                if block.hp > 0 and block.rect.colliderect(shot.rect):
+                    block.hp -= shot.damage
+                    self.sounds.append("hit")
+                    break
+            else:
+                active.append(shot)
+        return active
+
+    def split_rabbit(self, enemy):
+        for sign in (-1, 1):
+            kit = Kit(enemy.rect.center)
+            kit.cover = self.cover
+            kit.move(Vector2(sign * 28, 0), self.bounds)
+            self.enemies.append(kit)
+
+    def update_enemies(self):
+        for enemy in self.enemies[:]:
+            enemy.update(self.player, self.bounds, self.hostile)
+            if isinstance(enemy, Hive):
+                enemy.spawn_timer -= 1
+                if enemy.spawn_timer <= 0:
+                    if sum(isinstance(e, Bee) for e in self.enemies) < 3:
+                        self.enemies.append(Bee(enemy.rect.center))
+                    enemy.spawn_timer = 3 * HZ
+            if isinstance(enemy, Boss) and enemy.phase == 2:
+                if enemy.phase_time % (6 * HZ) == 1 and len(self.enemies) < 4:
+                    self.enemies.append(Chicken(self.spawn_position(Chicken.size)))
+                if enemy.phase_time % (3 * HZ) == HZ:
+                    self.drops.append((self.player.rect.center, HZ))
+
+    def update_drops(self):
+        for pos, delay in self.drops:
+            if delay == 1:
+                if self.player.pos.distance_to(pos) <= 68:
+                    self.player.hit()
+                self.effects.append(("burst", pos, 18, 0))
+                self.sounds.append("hit")
+        self.drops = [(pos, delay - 1) for pos, delay in self.drops if delay > 1]
 
     def resolve_shots(self):
         for shot in self.shots[:]:
@@ -94,11 +166,23 @@ class World:
                     self.enemies.remove(enemy)
                     if isinstance(enemy, Boss):
                         self.hostile.clear()
+                        self.enemies.clear()
+                        self.drops.clear()
+                        self.banner_ticks = 0
+                    elif isinstance(enemy, Rabbit) and not isinstance(enemy, Kit):
+                        self.split_rabbit(enemy)
                     elif random.random() < HEAL_CHANCE:
                         pickup = pygame.Rect(0, 0, 24, 24)
                         pickup.center = enemy.rect.center
                         self.pickups.append(pickup)
                     self.effects.append(("burst", enemy.rect.center, 18, 0))
+                elif isinstance(enemy, Boss) and enemy.change_phase():
+                    self.banner = ("В сарай, живо!" if enemy.phase == 2
+                                   else "Всё, завожу трактор!")
+                    self.banner_ticks = 100
+                    self.sounds.append("phase")
+                    self.drops.clear()
+                    self.hostile.clear()
                 if not piercing:
                     break
 
@@ -114,6 +198,9 @@ class World:
 
     def step(self, movement, aim):
         self.ticks += 1
+        self.banner_ticks = max(0, self.banner_ticks - 1)
+        for actor in self.enemies:
+            actor.cover = () if isinstance(actor, Bee) else self.cover
         player = self.player
         self.effects = [(kind, pos, age - 1, n) for kind, pos, age, n in self.effects if age > 1]
         previous = player.lives, player.revived
@@ -131,7 +218,7 @@ class World:
             self.effects.append(("pulse", player.rect.center, 24, 0))
             self.sounds.append("pulse")
             for enemy in self.enemies:
-                if not isinstance(enemy, Boss):
+                if not isinstance(enemy, (Boss, Hive)):
                     enemy.move((enemy.pos - player.pos).normalize() * 110
                                if enemy.pos != player.pos else Vector2(110, 0), self.bounds)
         self.dash = self.pulse = False
@@ -142,11 +229,15 @@ class World:
                     target = min(targets, key=lambda e: e.pos.distance_squared_to(shot.pos))
                     angle = (shot.velocity.angle_to(target.pos - shot.pos) + 180) % 360 - 180
                     shot.velocity = shot.velocity.rotate(max(-8, min(8, angle)))
-        self.shots = [b for b in self.shots if b.advance()]
-        self.hostile = [b for b in self.hostile if b.advance()]
-        for enemy in self.enemies:
-            enemy.update(player, self.bounds, self.hostile)
+        self.shots = self.advance_shots(self.shots)
+        self.hostile = self.advance_shots(self.hostile)
+        self.update_enemies()
         self.resolve_shots()
+        self.update_drops()
+        for block in self.cover[:]:
+            if block.hp <= 0:
+                self.effects.append(("burst", block.rect.center, 18, 0))
+                self.cover.remove(block)
 
         if any(e.rect.colliderect(player.rect) for e in self.enemies):
             player.hit()

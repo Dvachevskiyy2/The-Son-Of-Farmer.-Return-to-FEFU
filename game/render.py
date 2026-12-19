@@ -2,7 +2,8 @@
 
 import pygame
 
-from .actors import Boss
+from .actors import Boss, Charger
+from .farm_art import add_sprites
 from .rewards import ITEMS, TIERS
 from math import cos, sin
 from .config import FINAL_ROOM, HZ, SIZE
@@ -26,6 +27,7 @@ class Renderer:
     def __init__(self, screen, assets):
         self.screen = screen
         self.assets = assets
+        add_sprites(assets)
         fonts = "arial,dejavusans,liberationsans,notosans"
         self.font = pygame.font.SysFont(fonts, 25, bold=True)
         self.small = pygame.font.SysFont(fonts, 17, bold=True)
@@ -39,13 +41,18 @@ class Renderer:
         self.screen.blit(image, image.get_rect(center=center))
 
     def enemy(self, enemy, ticks):
-        name = enemy.name
+        tractor = isinstance(enemy, Boss) and enemy.phase == 3
+        name = "tractor" if tractor else enemy.name
         flip = enemy.left != (name in ("goat", "father"))
         frames = (self.assets.mirrored if flip else self.assets.enemies)[name]
         delay = 100 if name == "chicken" else 120
         frame = ticks * 1000 // (HZ * delay)
         image = frames[frame % len(frames)]
         rect = image.get_rect(midbottom=enemy.rect.midbottom)
+        if tractor:
+            driver = (self.assets.enemies if enemy.left else self.assets.mirrored)["father"][0]
+            face = pygame.transform.scale(driver.subsurface((12, 0, 62, 54)), (34, 30))
+            self.screen.blit(face, face.get_rect(midbottom=(rect.centerx, rect.top + 6)))
         self.screen.blit(image, rect)
         if enemy.hp < enemy.max_hp and not isinstance(enemy, Boss):
             bar = pygame.Rect(rect.centerx - 22, rect.top - 9, 44, 5)
@@ -68,11 +75,55 @@ class Renderer:
             fill.width = bar.width * boss.hp // boss.max_hp
             pygame.draw.rect(self.screen, RED, fill)
             pygame.draw.rect(self.screen, BLACK, bar, 2)
-            self.label(f"БОСС {boss.hp}/{boss.max_hp}", bar.center)
+            stage = ("Картошка", "Подмога", "Трактор")[boss.phase - 1]
+            self.label(f"БАТЯ   {boss.phase}/3   ·   {stage}     {boss.hp}/{boss.max_hp}", bar.center)
+
+    def arena(self, world):
+        screen = self.screen
+        for block in world.cover:
+            screen.blit(self.assets.cover[block.hay], block.rect)
+            if block.hp == 1:
+                x, y = block.rect.midtop
+                pygame.draw.lines(screen, (73, 34, 19), False,
+                                  [(x, y), (x-8, y+25), (x+5, y+35), (x-4, y+61)], 4)
+        for enemy in world.enemies:
+            if isinstance(enemy, Charger) and enemy.locked is not None:
+                distance = enemy.dash_speed * enemy.dash_duration
+                for d in range(0, distance, 24):
+                    p = enemy.pos + enemy.locked * d
+                    if world.bounds.collidepoint(p):
+                        pygame.draw.circle(screen, (90, 14, 14), p, 6)
+                        pygame.draw.circle(screen, (255, 122, 59), p, 4)
+        for pos, delay in world.drops:
+            pygame.draw.circle(screen, (255, 69, 40), pos, 68, 4)
+            pygame.draw.circle(screen, GOLD, pos, int(68 * delay / HZ), 2)
+            self.label("!", pos, GOLD, True)
+            if delay < 20:
+                hay = self.assets.cover[1]
+                screen.blit(hay, hay.get_rect(center=(pos[0], pos[1] - delay * 12)))
+
+    def projectile(self, shot):
+        pos = pygame.Vector2(shot.rect.center)
+        if shot.kind == "potato":
+            pygame.draw.circle(self.screen, (50, 20, 12), pos, 10)
+            pygame.draw.circle(self.screen, (225, 160, 76), pos, 8)
+            pygame.draw.circle(self.screen, (127, 66, 31), pos + (3, -3), 2)
+        elif shot.kind == "fork":
+            aim = shot.velocity.normalize()
+            cross = aim.rotate(90)
+            pygame.draw.line(self.screen, (203, 119, 53), pos - 22*aim, pos, 5)
+            pygame.draw.line(self.screen, WHITE, pos - 6*cross, pos + 6*cross, 3)
+            for i in (-6, 0, 6):
+                base = pos + i * cross
+                pygame.draw.line(self.screen, WHITE, base, base + 10*aim, 3)
+        else:
+            pygame.draw.circle(self.screen, (60, 120, 230), pos, 6)
+            pygame.draw.circle(self.screen, BLACK, pos, 6, 1)
 
     def draw(self, world):
         screen = self.screen
         screen.blit(self.assets.rooms[world.room], (0, 0))
+        self.arena(world)
         for rect in world.pickups:
             pygame.draw.rect(screen, WHITE, rect)
             pygame.draw.rect(screen, BLACK, rect, 1)
@@ -85,8 +136,7 @@ class Renderer:
         for shot in world.shots:
             screen.blit(self.assets.formulas[shot.formula], shot.rect)
         for shot in world.hostile:
-            pygame.draw.circle(screen, (60, 120, 230), shot.rect.center, 6)
-            pygame.draw.circle(screen, BLACK, shot.rect.center, 6, 1)
+            self.projectile(shot)
         player = world.player
         image = self.assets.player[int(player.left)]
         screen.blit(image, image.get_rect(midbottom=player.rect.midbottom))
@@ -95,6 +145,9 @@ class Renderer:
         self.effects(world)
         self.hud(world)
         self.status(world.player)
+        if world.banner_ticks:
+            pygame.draw.rect(screen, (43, 26, 21), (210, 45, 380, 31), border_radius=6)
+            self.label(world.banner, (400, 60), GOLD)
 
     def text(self, value, center, color=WHITE):
         label = self.small.render(value, True, color)
