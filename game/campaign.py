@@ -52,7 +52,7 @@ class Scout(Enemy):
         self.name = ("", "crow", "wheel", "bird", "clock", "book", "paper")[chapter]
         self.max_hp = 2 + chapter + int(not ranged)
         self.speed = (0.8 if ranged else 1.65) + chapter * 0.1
-        self.shot_delay = 155 - chapter * 9 if ranged else 0
+        self.shot_delay = 155 - chapter * 6 if ranged else 0
         super().__init__(center)
         self.ranged = ranged
         self.shot_timer += center[0] % 80
@@ -85,7 +85,7 @@ class RouteBoss(Charger):
     def __init__(self, chapter, center):
         self.chapter = chapter
         self.name = CHAPTERS[chapter].sprite
-        self.max_hp = (0, 76, 110, 140, 165, 190, 245)[chapter]
+        self.max_hp = (0, 72, 105, 132, 155, 172, 210)[chapter]
         super().__init__(center)
         self.phase = 1
         self.ticks = 0
@@ -99,7 +99,7 @@ class RouteBoss(Charger):
         if phase == self.phase:
             return False
         self.phase = phase
-        self.next_attack = 36
+        self.next_attack = 48
         self.dash_delay = 170 - 22 * (phase - 1)
         self.dash_timer = self.dash_delay
         self.locked = None
@@ -127,7 +127,7 @@ class RouteBoss(Charger):
             return
         phase = self.phase
         self.volley += 1
-        self.next_attack = (0, 110, 94, 90, 92, 48, 78)[self.chapter] - 8 * phase
+        self.next_attack = (0, 112, 98, 96, 98, 58, 95)[self.chapter] - 7 * phase
         if self.chapter == 1:
             # Председатель разбрасывает зерно и метит места падения мешков.
             self.volley_at(shots, aim, range(-18*phase, 18*phase+1, 18), 5)

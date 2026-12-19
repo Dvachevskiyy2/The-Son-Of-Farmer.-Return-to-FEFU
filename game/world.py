@@ -245,7 +245,7 @@ class World:
                         self.count("bosses")
                         self.count(enemy.name)
                     if self.room != FINAL_ROOM and not isinstance(enemy, Bee):
-                        self.coins.append((enemy.pos.copy(), 5 + enemy.max_hp * 2))
+                        self.coins.append((enemy.pos.copy(), 5 + min(enemy.max_hp, 4) * 2))
                     if isinstance(enemy, (Boss, RouteBoss)):
                         self.hostile.clear()
                         self.enemies.clear()
@@ -319,7 +319,7 @@ class World:
                 if targets:
                     target = min(targets, key=lambda e: e.pos.distance_squared_to(shot.pos))
                     angle = (shot.velocity.angle_to(target.pos - shot.pos) + 180) % 360 - 180
-                    shot.velocity = shot.velocity.rotate(max(-8, min(8, angle)))
+                    shot.velocity = shot.velocity.rotate(max(-6, min(6, angle)))
         self.shots = self.advance_shots(self.shots)
         self.hostile = self.advance_shots(self.hostile)
         self.update_enemies()

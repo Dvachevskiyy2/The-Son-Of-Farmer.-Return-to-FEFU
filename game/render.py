@@ -35,6 +35,7 @@ class Renderer:
         self.font = pygame.font.SysFont(fonts, 25, bold=True)
         self.small = pygame.font.SysFont(fonts, 17, bold=True)
         self.large = pygame.font.SysFont(fonts, 40, bold=True)
+        self.prose = pygame.font.SysFont(fonts, 21)
         self.shield = pygame.Surface((84, 84), pygame.SRCALPHA)
         pygame.draw.ellipse(self.shield, (100, 200, 255, 110), self.shield.get_rect())
         pygame.draw.ellipse(self.shield, (60, 160, 255, 200), self.shield.get_rect(), 2)
@@ -77,11 +78,15 @@ class Renderer:
 
     def hud(self, world):
         pygame.draw.rect(self.screen, (44, 30, 21), (5, 5, 222, 39), border_radius=6)
-        self.label(f"Комната {world.room}/{FINAL_ROOM}", (84, 24))
-        for i in range(world.player.lives):
-            rect = pygame.Rect(158 + i * 17, 17, 15, 15)
-            pygame.draw.rect(self.screen, RED, rect)
-            pygame.draw.rect(self.screen, BLACK, rect, 1)
+        self.label(f"Комната {world.room}/{FINAL_ROOM}", (80, 24))
+        for i in range(world.player.max_lives):
+            rect = pygame.Rect(160 + i * 16, 17, 15, 15)
+            color = RED if i < world.player.lives else "#643d3d"
+            for dy, left, width in ((0,2,4), (0,9,4), (2,0,15), (5,0,15),
+                                    (8,2,11), (10,4,7), (12,6,3)):
+                pygame.draw.rect(self.screen, color, (rect.x+left, rect.y+dy, width, 3))
+            if i < world.player.lives:
+                pygame.draw.rect(self.screen, "#ffb8a8", (rect.x+3, rect.y+2, 3, 2))
         if world.campaign and world.room != FINAL_ROOM:
             pygame.draw.rect(self.screen, (44, 30, 21), (251, 5, 297, 39), border_radius=6)
             chapter = CHAPTERS[world.chapter]
@@ -92,7 +97,13 @@ class Renderer:
             pygame.draw.rect(self.screen, (94, 20, 20), bar)
             fill = bar.copy()
             fill.width = bar.width * boss.hp // boss.max_hp
-            pygame.draw.rect(self.screen, RED, fill)
+            phase_color = ("#a24326", "#bf3729", "#a61e42")[boss.phase-1]
+            pygame.draw.rect(self.screen, phase_color, fill)
+            thresholds = (13, 31) if isinstance(boss, Boss) else (boss.max_hp//3, 2*boss.max_hp//3)
+            for hp in thresholds:
+                x = bar.x + bar.w * hp // boss.max_hp
+                for y in (bar.y+2, bar.bottom-8):
+                    pygame.draw.rect(self.screen, GOLD, (x, y, 3, 6))
             pygame.draw.rect(self.screen, BLACK, bar, 2)
             if isinstance(boss, RouteBoss):
                 name = CHAPTERS[world.chapter].boss
@@ -221,7 +232,15 @@ class Renderer:
                                (208, "Пробел   Импульс", player.pulse_wait)]:
             pygame.draw.rect(self.screen, (30, 21, 21), (x, 761, 192, 32), border_radius=6)
             value = f"{name}   {timer/HZ:.1f}" if timer else name
-            self.text(value, (x + 96, 777), (211, 186, 152) if timer else GOLD)
+            self.text(value, (x + 96, 775), (211, 186, 152) if timer else GOLD)
+            if x == 12:
+                duration = HZ if "shoes" in player.items else 2 * HZ
+            else:
+                duration = (4 if "battery" in player.items else 8) * HZ
+            progress = max(0, 1 - timer / duration)
+            pygame.draw.rect(self.screen, "#6a4930", (x+7, 787, 178, 3))
+            pygame.draw.rect(self.screen, "#8edaca" if timer else GOLD,
+                             (x+7, 787, round(178*progress), 3))
         if player.armor or player.power or player.guard or player.burst > HZ:
             parts = []
             if player.armor:

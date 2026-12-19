@@ -6,11 +6,11 @@ import pygame
 
 from .assets import Assets
 from .campaign import CHAPTERS
-from .route_art import character, location
+from .story import page
 from .audio import Audio
 from .market import Market, SHOP_ROOMS
 from .market_view import MarketView
-from .rewards import offer
+from .rewards import offer, room_offer
 from .config import HZ, SIZE
 from .render import GOLD, WHITE, Renderer
 from .world import World, controls
@@ -39,15 +39,26 @@ class Simulation:
         return None
 
 
+def window_size(desktop):
+    # Оставляем место под заголовок окна и панель задач.
+    width, height = desktop
+    side = max(1, min(SIZE, width - 32, height - 96))
+    return side, side
+
+
 class App:
     def __init__(self, folder=None):
-        self.window = pygame.display.set_mode((SIZE, SIZE))
+        self.windowed = (SIZE, SIZE)
+        if pygame.display.get_driver() != "dummy":
+            self.windowed = window_size(pygame.display.get_desktop_sizes()[0])
+        self.window = pygame.display.set_mode(self.windowed)
         self.screen = pygame.Surface((SIZE, SIZE)).convert()
         self.viewport = self.window.get_rect()
         self.fullscreen = False
         self.audio = Audio()
-        pygame.display.set_caption("The Son of Farmer. Return to FEFU")
+        pygame.display.set_caption("The Son of Farmer. Return to FEFU  •  1.0")
         self.assets = Assets()
+        pygame.display.set_icon(self.assets.player[0])
         self.view = Renderer(self.screen, self.assets)
         self.market_view = MarketView(self.view)
         self.clock = pygame.time.Clock()
@@ -72,7 +83,7 @@ class App:
             prefs["sound"] = self.audio.enabled
         return self.profile.save()
 
-    def notify(self):
+    def notify(self, y=97):
         now = pygame.time.get_ticks()
         if now >= self.notice_until and self.profile.notices:
             self.notice = "Достижение   ·   " + self.profile.notices.pop(0)
@@ -80,8 +91,8 @@ class App:
             self.audio.play("reward")
         if self.profile.warning or now < self.notice_until:
             value = self.profile.warning or self.notice
-            pygame.draw.rect(self.screen, "#232032", (188, 79, 424, 36), border_radius=8)
-            self.view.text(value, (400, 97), GOLD)
+            pygame.draw.rect(self.screen, "#232032", (188, y-18, 424, 36), border_radius=8)
+            self.view.text(value, (400, y), GOLD)
 
 
     def present(self):
@@ -103,7 +114,7 @@ class App:
                 if self.fullscreen:
                     self.window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
                 else:
-                    self.window = pygame.display.set_mode((SIZE, SIZE))
+                    self.window = pygame.display.set_mode(self.windowed)
                 side = min(self.window.get_size())
                 self.viewport = pygame.Rect(0, 0, side, side)
                 self.viewport.center = self.window.get_rect().center
@@ -138,6 +149,8 @@ class App:
             self.clock.tick(self.fps)
 
     def menu(self, background, buttons, title=None, escape="quit"):
+        cursor = 0
+        keyboard = False
         while True:
             self.screen.blit(background, (0, 0))
             if title == "Пауза":
@@ -147,19 +160,29 @@ class App:
                 pygame.draw.rect(self.screen, (36, 25, 18), panel, border_radius=14)
                 pygame.draw.rect(self.screen, (175, 130, 75), panel, 3, border_radius=14)
                 self.view.label(title, (400, 262), GOLD, large=True)
-            for _, label, rect in buttons:
-                hover = rect.collidepoint(self.pointer(pygame.mouse.get_pos()))
+            for i, (_, label, rect) in enumerate(buttons):
+                hover = (i == cursor if keyboard
+                         else rect.collidepoint(self.pointer(pygame.mouse.get_pos())))
                 pygame.draw.rect(self.screen, (91, 56, 23) if hover else (32, 21, 14), rect, border_radius=6)
                 pygame.draw.rect(self.screen, GOLD if hover else (156, 122, 76), rect, 2, border_radius=6)
                 self.view.label(label, rect.center, GOLD if hover else WHITE)
             if self.profile.warning or self.profile.notices or pygame.time.get_ticks() < self.notice_until:
-                self.notify()
+                self.notify(97 if self.active is None else 24)
             self.present()
             for event in self.events():
                 if event.type == pygame.QUIT:
                     return "quit"
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                    return escape
+                if event.type == pygame.MOUSEMOTION:
+                    keyboard = False
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        return escape
+                    if event.key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+                        sign = -1 if event.key in (pygame.K_UP, pygame.K_LEFT) else 1
+                        cursor = (cursor + sign) % len(buttons)
+                        keyboard = True
+                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        return buttons[cursor][0]
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     for action, _, rect in buttons:
                         if rect.collidepoint(event.pos):
@@ -281,22 +304,9 @@ class App:
         return self.menu(self.screen.copy(), buttons, escape="menu")
 
     def introduction(self, world):
-        index = world.chapter
-        chapter = CHAPTERS[index]
-        back = location(index, 5) if index else self.assets.rooms[5]
-        self.screen.blit(back, (0, 0))
-        panel = pygame.Rect(65, 122, 670, 556)
-        pygame.draw.rect(self.screen, "#211c29", panel, border_radius=16)
-        pygame.draw.rect(self.screen, chapter.color, panel, 3, border_radius=16)
-        self.view.text(f"ГЛАВА {index + 1} ИЗ {len(CHAPTERS)}", (400, 174), GOLD)
-        self.view.label(chapter.name, (400, 224), chapter.color, True)
-        avatar = character(chapter.sprite, False) if index else self.assets.enemies["father"][0]
-        self.screen.blit(avatar, avatar.get_rect(center=(400, 346)))
-        self.view.label(chapter.boss, (400, 446))
-        self.view.text(chapter.quote, (400, 488), GOLD)
-        self.view.text("Здоровье восстановлено   ·   " + str(world.player.money) + " руб.", (400, 536))
-        return self.menu(self.screen.copy(), [
-            ("continue", "В путь", pygame.Rect(265, 576, 270, 62)),
+        self.audio.cue()
+        return self.menu(page(self, world), [
+            ("continue", "В путь    ·    Enter", pygame.Rect(228, 648, 344, 67)),
         ], escape="menu")
 
     def intermission(self, run):
@@ -361,6 +371,8 @@ class App:
             for event in self.events():
                 if event.type == pygame.QUIT:
                     return "quit"
+                if event.type == pygame.WINDOWFOCUSLOST:
+                    event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
                 if event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_F5:
                         if self.save():
@@ -402,7 +414,7 @@ class App:
             cleared = "rooms" in game.world.events
             self.profile.account(run, result)
             if result == "transition":
-                run.choices = offer(game.world.player.items)
+                run.choices = room_offer(game.world)
                 run.stage = "reward"
             if (result or cleared or len(self.profile.notices) != notices_before
                     or pygame.time.get_ticks() - self.last_save >= 15000):
@@ -432,14 +444,9 @@ class App:
                         return "quit"
                 self.dissolve(self.screen.copy(), 500, opening=False)
                 if result == "win" and game.world.campaign:
-                    self.screen.blit(location(len(CHAPTERS)-1, 5), (0, 0))
-                    pygame.draw.rect(self.screen, "#241b2f", (55, 202, 690, 395), border_radius=16)
-                    self.view.label("Сессия закрыта!", (400, 280), GOLD, True)
-                    self.view.label("Добро пожаловать обратно в ДВФУ", (400, 346))
-                    self.view.text("7 глав пройдено" if not self.campaign_start else "Последний билет сдан",
-                                   (400, 404), GOLD)
-                    return self.menu(self.screen.copy(), [
-                        ("menu", "В главное меню", pygame.Rect(225, 470, 350, 60)),
+                    self.audio.cue(final=True)
+                    return self.menu(page(self, game.world, ending=True), [
+                        ("menu", "В главное меню", pygame.Rect(228, 648, 344, 67)),
                     ], escape="menu")
                 if result == "win":
                     self.dissolve(self.assets.ending, 3000)
@@ -458,8 +465,8 @@ class App:
         if slot not in self.profile.slots:
             return "play"
         return self.menu(self.assets.title, [
-            ("play", "Заменить сохранение", pygame.Rect(199, 329, 402, 65)),
-            ("menu", "Отмена", pygame.Rect(199, 422, 402, 65)),
+            ("menu", "Отмена", pygame.Rect(199, 329, 402, 65)),
+            ("play", "Заменить сохранение", pygame.Rect(199, 422, 402, 65)),
         ], "Новый забег?", escape="menu")
 
     def run(self):
@@ -473,7 +480,12 @@ class App:
                     actions.insert(0, ("continue", "ПРОДОЛЖИТЬ"))
                 buttons = [(key, title, pygame.Rect(520, 787-(len(actions)-i)*63, 254, 53))
                            for i, (key, title) in enumerate(actions)]
-                state = self.menu(self.assets.title, buttons)
+                title = self.assets.title.copy()
+                pygame.draw.rect(title, "#21192a", (14, 709, 419, 76), border_radius=9)
+                self.screen.blit(title, (0, 0))
+                self.view.text("WASD   Ходьба     /     Стрелки   Огонь", (223, 731), GOLD)
+                self.view.text("Shift   Рывок     /     Пробел   Импульс     /     v1.0", (223, 761))
+                state = self.menu(self.screen.copy(), buttons)
             elif state == "records":
                 state = records(self)
             elif state == "continue":

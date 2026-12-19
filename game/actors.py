@@ -122,8 +122,8 @@ class Player(Moving):
             self.dash_wait = HZ if "shoes" in self.items else 2 * HZ
             self.protection = max(self.protection, 14)
             if "infinity" in self.items:
-                self.burst = max(HZ, self.burst)
-                self.cooldown = 0
+                self.burst = max(HZ // 2, self.burst)
+                self.cooldown = min(self.cooldown, 5)
         if self.dash_ticks:
             self.move(self.heading * 16, bounds)
             self.dash_ticks -= 1
@@ -142,7 +142,7 @@ class Player(Moving):
                 shots.append(shot)
             self.cooldown = 20 if "calculator" in self.items else SHOT_DELAY
             if self.burst:
-                self.cooldown //= 4
+                self.cooldown = 9 if 'calculator' in self.items else 14
 
     def hit(self):
         if not self.protection and not self.guard:
@@ -388,4 +388,4 @@ class Boss(Charger):
                 shot = Bullet(self.rect.center, aim.rotate(angle) * ENEMY_SHOT_SPEED, True)
                 shot.kind = "potato" if self.phase == 1 else "fork"
                 shots.append(shot)
-            self.shot_timer = 72 if self.phase == 1 else 110
+            self.shot_timer = 86 if self.phase == 1 else 122

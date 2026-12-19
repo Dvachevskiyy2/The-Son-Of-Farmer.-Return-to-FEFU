@@ -31,7 +31,7 @@ ITEMS = {
     "phone": Item("Шпаргалка", "Две формулы за выстрел", 2, "×2"),
     "laptop": Item("Ноутбук", "Формулы наводятся на ближайшую цель", 2, "@"),
     "id": Item("Студенческий", "Один раз спасает от смерти", 3, "♥"),
-    "infinity": Item("Бесконечность", "После рывка 1 с быстрой стрельбы", 3, "∞"),
+    "infinity": Item("Бесконечность", "После рывка 0,5 с быстрой стрельбы", 3, "∞"),
 }
 
 
@@ -58,3 +58,12 @@ def offer(owned):
         pool.remove(key)
         result.append(key)
     return result
+
+def room_offer(world):
+    choices = offer(world.player.items)
+    # Выбор происходит уже после загрузки следующей комнаты.
+    if world.chapter == 0 and world.room == 2:
+        offensive = ("notes", "calculator", "phone", "crit")
+        if not any(key in choices or key in world.player.items for key in offensive):
+            choices[-1] = random.choice(("notes", "calculator"))
+    return choices
