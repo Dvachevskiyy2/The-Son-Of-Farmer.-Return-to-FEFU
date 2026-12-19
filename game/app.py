@@ -1,7 +1,6 @@
 """Окно, меню, переходы и основной цикл."""
 
 import random
-from copy import deepcopy
 
 import pygame
 
@@ -15,6 +14,8 @@ from .rewards import offer
 from .config import HZ, SIZE
 from .render import GOLD, WHITE, Renderer
 from .world import World, controls
+from .profile import Profile, Run, save_folder
+from .records import choose_slot, records
 
 FPS_OPTIONS = (30, 60, 120)
 
@@ -39,7 +40,7 @@ class Simulation:
 
 
 class App:
-    def __init__(self):
+    def __init__(self, folder=None):
         self.window = pygame.display.set_mode((SIZE, SIZE))
         self.screen = pygame.Surface((SIZE, SIZE)).convert()
         self.viewport = self.window.get_rect()
@@ -51,8 +52,37 @@ class App:
         self.market_view = MarketView(self.view)
         self.clock = pygame.time.Clock()
         self.campaign_start = None
-        self.fps = 60
-        self.transitions = True
+        self.profile = Profile(folder)
+        self.active = None
+        self.resume_run = None
+        self.last_save = 0
+        self.notice_until = 0
+        self.notice = ""
+        prefs = self.profile.settings
+        self.fps = prefs.get("fps", 60)
+        self.transitions = prefs.get("effects", True)
+        if self.audio.clips:
+            self.audio.enabled = prefs.get("sound", True)
+
+    def save(self):
+        self.last_save = pygame.time.get_ticks()
+        prefs = self.profile.settings
+        prefs.update(fps=self.fps, effects=self.transitions)
+        if self.audio.clips:
+            prefs["sound"] = self.audio.enabled
+        return self.profile.save()
+
+    def notify(self):
+        now = pygame.time.get_ticks()
+        if now >= self.notice_until and self.profile.notices:
+            self.notice = "Достижение   ·   " + self.profile.notices.pop(0)
+            self.notice_until = now + 2400
+            self.audio.play("reward")
+        if self.profile.warning or now < self.notice_until:
+            value = self.profile.warning or self.notice
+            pygame.draw.rect(self.screen, "#232032", (188, 79, 424, 36), border_radius=8)
+            self.view.text(value, (400, 97), GOLD)
+
 
     def present(self):
         if self.window.get_size() != self.screen.get_size():
@@ -111,7 +141,7 @@ class App:
         while True:
             self.screen.blit(background, (0, 0))
             if title == "Пауза":
-                self.view.text("Shift   Рывок     /     Пробел   Импульс     /     F11   Полный экран", (400, 165), GOLD)
+                self.view.text("Shift   Рывок    /    Пробел   Импульс    /    F5   Сохранить    /    F11   Экран", (400, 165), GOLD)
             if title:
                 panel = pygame.Rect(160, 200, 480, 400)
                 pygame.draw.rect(self.screen, (36, 25, 18), panel, border_radius=14)
@@ -122,6 +152,8 @@ class App:
                 pygame.draw.rect(self.screen, (91, 56, 23) if hover else (32, 21, 14), rect, border_radius=6)
                 pygame.draw.rect(self.screen, GOLD if hover else (156, 122, 76), rect, 2, border_radius=6)
                 self.view.label(label, rect.center, GOLD if hover else WHITE)
+            if self.profile.warning or self.profile.notices or pygame.time.get_ticks() < self.notice_until:
+                self.notify()
             self.present()
             for event in self.events():
                 if event.type == pygame.QUIT:
@@ -153,9 +185,10 @@ class App:
                 self.transitions = not self.transitions
             else:
                 return action
+            self.save()
 
     def reward(self, player):
-        choices = offer(player.items)
+        choices = self.active.choices if self.active else offer(player.items)
         background = self.screen.copy()
         self.audio.play("reward")
         while True:
@@ -175,7 +208,7 @@ class App:
             self.clock.tick(self.fps)
 
     def shop(self, player):
-        market = Market(player)
+        market = self.active.shop if self.active else Market(player)
         while True:
             buttons = self.market_view.shop(market, self.pointer(pygame.mouse.get_pos()))
             self.present()
@@ -193,7 +226,15 @@ class App:
                 if action == 4:
                     return True
                 if action is not None:
+                    before = player.money
                     success = market.refresh() if action == 3 else market.buy(action)
+                    if success and self.active:
+                        spent = before - player.money
+                        self.active.spent += spent
+                        self.profile.add("spent", spent)
+                        self.profile.add("refreshes" if action == 3 else "bought")
+                        self.profile.unlock()
+                        self.save()
                     self.audio.play("buy" if success else "hit")
                     break
             self.clock.tick(self.fps)
@@ -210,10 +251,16 @@ class App:
                     if event.key == pygame.K_ESCAPE:
                         return True
                     if event.key == pygame.K_e:
+                        before = room.player.money
                         result = room.interact()
                         if result == "exit":
                             return True
                         if result:
+                            if self.active:
+                                self.profile.add("chests")
+                                self.profile.add("earned", room.player.money - before)
+                                self.profile.unlock()
+                                self.save()
                             self.audio.play("buy")
             room.move(controls(pygame.key.get_pressed())[0], elapsed)
             self.market_view.secret(room)
@@ -252,20 +299,60 @@ class App:
             ("continue", "В путь", pygame.Rect(265, 576, 270, 62)),
         ], escape="menu")
 
+    def intermission(self, run):
+        player = run.world.player
+        if run.stage == "reward":
+            if not self.reward(player):
+                return False
+            run.choices = None
+            if run.world.room - 1 in SHOP_ROOMS:
+                run.shop = Market(player)
+                run.stage = "shop"
+            else:
+                run.stage = "combat"
+            self.save()
+        if run.stage == "shop":
+            if not self.shop(player):
+                return False
+            run.shop = None
+        if run.stage == "secret" and not self.visit(run.world.secret):
+            return False
+        run.stage = "combat"
+        self.save()
+        return True
+
     def play(self):
+        try:
+            return self.play_session()
+        finally:
+            self.save()
+            self.active = None
+
+    def play_session(self):
         game = Simulation()
-        if self.campaign_start is not None:
+        if self.resume_run is not None:
+            run = self.resume_run
+            self.resume_run = None
+            self.campaign_start = run.start
+            game.world = run.world
+        else:
             world = game.world
-            # При старте с середины выдаём базовый набор для более крепких противников.
-            kit = ("notes", "calculator", "phone", "bag", "crit", "integral", "shoes", "laptop")
-            if self.campaign_start:
-                for key in kit[:self.campaign_start + 2]:
-                    world.player.equip(key)
-            world.begin_chapter(self.campaign_start)
-            checkpoint = deepcopy(world)
-            action = self.introduction(world)
-            if action != "continue":
-                return action
+            if self.campaign_start is not None:
+                kit = ("notes", "calculator", "phone", "bag", "crit", "integral", "shoes", "laptop")
+                if self.campaign_start:
+                    for key in kit[:self.campaign_start + 2]:
+                        world.player.equip(key)
+                world.begin_chapter(self.campaign_start)
+                action = self.introduction(world)
+                if action != "continue":
+                    return action
+            run = Run(world, self.campaign_start)
+            self.profile.slots[run.slot] = run
+            self.profile.add("runs")
+        self.active = run
+        self.view.draw(game.world)
+        if not self.intermission(run):
+            return "quit"
         self.view.draw(game.world)
         self.present()
         self.clock.tick()
@@ -275,12 +362,18 @@ class App:
                 if event.type == pygame.QUIT:
                     return "quit"
                 if event.type == pygame.KEYDOWN:
-                    if event.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
+                    if event.key == pygame.K_F5:
+                        if self.save():
+                            self.notice = "Забег сохранён"
+                            self.notice_until = pygame.time.get_ticks() + 1500
+                    elif event.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
                         game.world.dash = True
                     elif event.key == pygame.K_e:
                         room = game.world.visit_secret()
                         if room:
-                            if not self.visit(room):
+                            run.stage = "secret"
+                            self.save()
+                            if not self.intermission(run):
                                 return "quit"
                             self.clock.tick()
                             elapsed = 0
@@ -288,11 +381,14 @@ class App:
                     elif event.key == pygame.K_SPACE:
                         game.world.pulse = True
                     elif event.key == pygame.K_ESCAPE:
+                        self.save()
                         action = self.menu(self.screen.copy(), [
                             ("resume", "Продолжить", pygame.Rect(245, 318, 310, 62)),
                             ("play", "Начать заново", pygame.Rect(245, 400, 310, 62)),
-                            ("menu", "В главное меню", pygame.Rect(245, 482, 310, 62)),
+                            ("menu", "Сохранить и выйти", pygame.Rect(245, 482, 310, 62)),
                         ], "Пауза", escape="resume")
+                        if action == "play":
+                            return self.confirm_start()
                         if action != "resume":
                             return action
                         self.clock.tick()
@@ -302,8 +398,16 @@ class App:
             for sound in set(game.world.sounds):
                 self.audio.play(sound)
             game.world.sounds.clear()
+            notices_before = len(self.profile.notices)
+            cleared = "rooms" in game.world.events
+            self.profile.account(run, result)
+            if result == "transition":
+                run.choices = offer(game.world.player.items)
+                run.stage = "reward"
+            if (result or cleared or len(self.profile.notices) != notices_before
+                    or pygame.time.get_ticks() - self.last_save >= 15000):
+                self.save()
             if result == "chapter":
-                checkpoint = deepcopy(game.world)
                 action = self.introduction(game.world)
                 if action != "continue":
                     return action
@@ -315,7 +419,7 @@ class App:
                 ], "Вы проиграли")
                 if action != "retry":
                     return action
-                game.world = deepcopy(checkpoint)
+                game.world = run.world
                 self.clock.tick()
             elif result == "dead":
                 return self.menu(self.screen.copy(), [
@@ -324,9 +428,7 @@ class App:
                 ], "Вы проиграли")
             if result in ("transition", "win"):
                 if result == "transition":
-                    if not self.reward(game.world.player):
-                        return "quit"
-                    if game.world.room - 1 in SHOP_ROOMS and not self.shop(game.world.player):
+                    if not self.intermission(run):
                         return "quit"
                 self.dissolve(self.screen.copy(), 500, opening=False)
                 if result == "win" and game.world.campaign:
@@ -348,29 +450,49 @@ class App:
                 self.dissolve(self.screen.copy(), 500)
                 self.clock.tick()
             self.view.draw(game.world)
+            self.notify()
             self.present()
+
+    def confirm_start(self):
+        slot = "farm" if self.campaign_start is None else "campaign"
+        if slot not in self.profile.slots:
+            return "play"
+        return self.menu(self.assets.title, [
+            ("play", "Заменить сохранение", pygame.Rect(199, 329, 402, 65)),
+            ("menu", "Отмена", pygame.Rect(199, 422, 402, 65)),
+        ], "Новый забег?", escape="menu")
 
     def run(self):
         self.dissolve(self.assets.title, 4000)
         state = "menu"
         while state != "quit":
             if state == "menu":
-                state = self.menu(self.assets.title, [
-                    ("campaign", "КАМПАНИЯ", pygame.Rect(542, 508, 230, 55)),
-                    ("farm", "ФЕРМА", pygame.Rect(542, 580, 230, 55)),
-                    ("settings", "НАСТРОЙКИ", pygame.Rect(542, 652, 230, 55)),
-                    ("quit", "ВЫХОД", pygame.Rect(542, 724, 230, 55)),
-                ])
+                actions = [("campaign", "КАМПАНИЯ"), ("farm", "ФЕРМА"),
+                           ("records", "ЗАЧЁТКА"), ("settings", "НАСТРОЙКИ"), ("quit", "ВЫХОД")]
+                if self.profile.slots:
+                    actions.insert(0, ("continue", "ПРОДОЛЖИТЬ"))
+                buttons = [(key, title, pygame.Rect(520, 787-(len(actions)-i)*63, 254, 53))
+                           for i, (key, title) in enumerate(actions)]
+                state = self.menu(self.assets.title, buttons)
+            elif state == "records":
+                state = records(self)
+            elif state == "continue":
+                slot = choose_slot(self)
+                if slot in self.profile.slots:
+                    self.resume_run = self.profile.slots[slot]
+                    state = "play"
+                else:
+                    state = slot
             elif state == "campaign":
                 choice = self.choose_chapter()
                 if isinstance(choice, int):
                     self.campaign_start = choice
-                    state = "play"
+                    state = self.confirm_start()
                 else:
                     state = choice
             elif state == "farm":
                 self.campaign_start = None
-                state = "play"
+                state = self.confirm_start()
             elif state == "settings":
                 state = self.settings()
             elif state == "play":
@@ -380,6 +502,6 @@ class App:
 def main():
     pygame.init()
     try:
-        App().run()
+        App(save_folder()).run()
     finally:
         pygame.quit()

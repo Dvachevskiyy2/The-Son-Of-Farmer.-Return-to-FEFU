@@ -52,12 +52,16 @@ def doorway(bounds, side):
 
 class World:
     def __init__(self):
+        self.events = {}
         self.player = Player()
         self.sounds = []
         self.chapter = 0
         self.campaign = False
         self.secret_rooms = {random.choice((1, 2)): "cellar", random.choice((3, 4)): "study"}
         self.enter(1)
+
+    def count(self, key, amount=1):
+        self.events[key] = self.events.get(key, 0) + amount
 
     def begin_chapter(self, chapter):
         self.campaign = True
@@ -203,6 +207,7 @@ class World:
             elif delta.length() < 130:
                 pos += delta.normalize() * 9
         if total:
+            self.count("earned", total)
             self.player.money += total
             self.sounds.append("coin")
             self.effects.append(("coin", self.player.rect.center, 42, total))
@@ -227,11 +232,18 @@ class World:
                 if not piercing:
                     self.shots.remove(shot)
                 shot.hits.add(enemy)
+                self.count("hits")
                 enemy.hp -= shot.damage
                 self.effects.append(("hit", enemy.rect.center, 24, shot.damage))
                 self.sounds.append("hit")
                 if enemy.hp <= 0:
                     self.enemies.remove(enemy)
+                    self.count("kills")
+                    if isinstance(enemy, Chicken):
+                        self.count("hens")
+                    if isinstance(enemy, (Boss, RouteBoss)):
+                        self.count("bosses")
+                        self.count(enemy.name)
                     if self.room != FINAL_ROOM and not isinstance(enemy, Bee):
                         self.coins.append((enemy.pos.copy(), 5 + enemy.max_hp * 2))
                     if isinstance(enemy, (Boss, RouteBoss)):
@@ -273,6 +285,7 @@ class World:
 
     def step(self, movement, aim):
         self.ticks += 1
+        self.count('ticks')
         self.banner_ticks = max(0, self.banner_ticks - 1)
         for actor in self.enemies:
             actor.cover = () if isinstance(actor, Bee) else self.cover
@@ -282,15 +295,18 @@ class World:
         count = len(self.shots)
         player.update(movement, aim, self.bounds, self.shots, self.dash)
         if len(self.shots) > count:
+            self.count("shots", len(self.shots) - count)
             self.sounds.append("shoot")
         if player.dash_ticks:
             self.effects.append(("dust", player.rect.center, 10, 0))
             if player.dash_ticks == 8:
+                self.count("dashes")
                 self.sounds.append("dash")
         if self.pulse and not player.pulse_wait:
             player.pulse_wait = (4 if "battery" in player.items else 8) * HZ
             self.hostile.clear()
             self.effects.append(("pulse", player.rect.center, 24, 0))
+            self.count("pulses")
             self.sounds.append("pulse")
             for enemy in self.enemies:
                 if not isinstance(enemy, (Boss, RouteBoss, Hive)):
@@ -327,6 +343,8 @@ class World:
                 self.hostile.remove(bullet)
                 player.hit()
         if previous != (player.lives, player.revived, player.armor):
+            if previous[2] == player.armor:
+                self.count("damage")
             self.sounds.append("hurt")
             self.effects.append(("hurt", player.rect.center, 12, 0))
         if player.lives <= 0:
@@ -342,6 +360,7 @@ class World:
             player.power = max(0, player.power - 1)
             player.guard = max(0, player.guard - 1)
         if not self.enemies and self.door is None:
+            self.count("rooms")
             self.open_exit()
         if self.door is not None and player.rect.colliderect(self.door):
             if self.room == FINAL_ROOM:
