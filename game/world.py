@@ -7,7 +7,7 @@ from pygame import Vector2
 
 from .actors import Boss, Chicken, Cow, Goat, Pig, Player
 from .config import (
-    DOOR_DEPTH, DOOR_WIDTH, FINAL_ROOM, HEAL_CHANCE, LIVES, PROTECTION,
+    DOOR_DEPTH, DOOR_WIDTH, FINAL_ROOM, HEAL_CHANCE, HZ, PROTECTION,
     ROOM_MARGINS, SIZE,
 )
 
@@ -31,6 +31,7 @@ def doorway(bounds, side):
 class World:
     def __init__(self):
         self.player = Player()
+        self.sounds = []
         self.enter(1)
 
     def enter(self, room, entry=None):
@@ -43,6 +44,10 @@ class World:
         self.hostile = []
         self.pickups = []
         self.ticks = 0
+        self.effects = []
+        self.dash = self.pulse = False
+        self.player.dash_ticks = 0
+        self.player.heading = Vector2(1, 0)
         self.player.protection = PROTECTION
         self.player.cooldown = 0
         if entry:
@@ -76,11 +81,16 @@ class World:
     def resolve_shots(self):
         for shot in self.shots[:]:
             for enemy in self.enemies:
-                if not shot.rect.colliderect(enemy.rect):
+                if enemy in shot.hits or not shot.rect.colliderect(enemy.rect):
                     continue
-                self.shots.remove(shot)
-                enemy.hp -= 1
-                if enemy.hp == 0:
+                piercing = "integral" in self.player.items
+                if not piercing:
+                    self.shots.remove(shot)
+                shot.hits.add(enemy)
+                enemy.hp -= shot.damage
+                self.effects.append(("hit", enemy.rect.center, 24, shot.damage))
+                self.sounds.append("hit")
+                if enemy.hp <= 0:
                     self.enemies.remove(enemy)
                     if isinstance(enemy, Boss):
                         self.hostile.clear()
@@ -88,7 +98,9 @@ class World:
                         pickup = pygame.Rect(0, 0, 24, 24)
                         pickup.center = enemy.rect.center
                         self.pickups.append(pickup)
-                break
+                    self.effects.append(("burst", enemy.rect.center, 18, 0))
+                if not piercing:
+                    break
 
     def open_exit(self):
         if self.room == FINAL_ROOM:
@@ -103,7 +115,33 @@ class World:
     def step(self, movement, aim):
         self.ticks += 1
         player = self.player
-        player.update(movement, aim, self.bounds, self.shots)
+        self.effects = [(kind, pos, age - 1, n) for kind, pos, age, n in self.effects if age > 1]
+        previous = player.lives, player.revived
+        count = len(self.shots)
+        player.update(movement, aim, self.bounds, self.shots, self.dash)
+        if len(self.shots) > count:
+            self.sounds.append("shoot")
+        if player.dash_ticks:
+            self.effects.append(("dust", player.rect.center, 10, 0))
+            if player.dash_ticks == 8:
+                self.sounds.append("dash")
+        if self.pulse and not player.pulse_wait:
+            player.pulse_wait = (4 if "battery" in player.items else 8) * HZ
+            self.hostile.clear()
+            self.effects.append(("pulse", player.rect.center, 24, 0))
+            self.sounds.append("pulse")
+            for enemy in self.enemies:
+                if not isinstance(enemy, Boss):
+                    enemy.move((enemy.pos - player.pos).normalize() * 110
+                               if enemy.pos != player.pos else Vector2(110, 0), self.bounds)
+        self.dash = self.pulse = False
+        if "laptop" in player.items:
+            for shot in self.shots:
+                targets = [e for e in self.enemies if e not in shot.hits]
+                if targets:
+                    target = min(targets, key=lambda e: e.pos.distance_squared_to(shot.pos))
+                    angle = (shot.velocity.angle_to(target.pos - shot.pos) + 180) % 360 - 180
+                    shot.velocity = shot.velocity.rotate(max(-8, min(8, angle)))
         self.shots = [b for b in self.shots if b.advance()]
         self.hostile = [b for b in self.hostile if b.advance()]
         for enemy in self.enemies:
@@ -116,12 +154,16 @@ class World:
             if bullet.rect.colliderect(player.rect):
                 self.hostile.remove(bullet)
                 player.hit()
+        if previous != (player.lives, player.revived):
+            self.sounds.append("hurt")
+            self.effects.append(("hurt", player.rect.center, 12, 0))
         if player.lives <= 0:
             return "dead"
         for pickup in self.pickups[:]:
-            if player.lives < LIVES and pickup.colliderect(player.rect):
+            if player.lives < player.max_lives and pickup.colliderect(player.rect):
                 player.lives += 1
                 self.pickups.remove(pickup)
+                self.sounds.append("heal")
         player.protection = max(0, player.protection - 1)
 
         if not self.enemies and self.door is None:

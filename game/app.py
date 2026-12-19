@@ -5,6 +5,8 @@ import random
 import pygame
 
 from .assets import Assets
+from .audio import Audio
+from .rewards import offer
 from .config import HZ, SIZE
 from .render import GOLD, WHITE, Renderer
 from .world import World, controls
@@ -33,13 +35,46 @@ class Simulation:
 
 class App:
     def __init__(self):
-        self.screen = pygame.display.set_mode((SIZE, SIZE))
+        self.window = pygame.display.set_mode((SIZE, SIZE))
+        self.screen = pygame.Surface((SIZE, SIZE)).convert()
+        self.viewport = self.window.get_rect()
+        self.fullscreen = False
+        self.audio = Audio()
         pygame.display.set_caption("The Son of Farmer. Return to FEFU")
         self.assets = Assets()
         self.view = Renderer(self.screen, self.assets)
         self.clock = pygame.time.Clock()
         self.fps = 60
         self.transitions = True
+
+    def present(self):
+        if self.window.get_size() != self.screen.get_size():
+            self.window.fill((0, 0, 0))
+            self.window.blit(pygame.transform.scale(self.screen, self.viewport.size), self.viewport)
+        else:
+            self.window.blit(self.screen, (0, 0))
+        pygame.display.flip()
+
+    def pointer(self, pos):
+        return tuple((v - origin) * SIZE // self.viewport.width
+                     for v, origin in zip(pos, self.viewport.topleft))
+
+    def events(self):
+        for event in pygame.event.get():
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                self.fullscreen = not self.fullscreen
+                if self.fullscreen:
+                    self.window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+                else:
+                    self.window = pygame.display.set_mode((SIZE, SIZE))
+                side = min(self.window.get_size())
+                self.viewport = pygame.Rect(0, 0, side, side)
+                self.viewport.center = self.window.get_rect().center
+                self.present()
+                continue
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                event.pos = self.pointer(event.pos)
+            yield event
 
     def dissolve(self, image, duration, opening=True):
         if not self.transitions:
@@ -49,7 +84,7 @@ class App:
         stagger = [random.random() * 0.75 for _ in range(grid * grid)]
         start = pygame.time.get_ticks()
         while True:
-            for event in pygame.event.get():
+            for event in self.events():
                 if event.type == pygame.QUIT:
                     raise SystemExit
                 if event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
@@ -62,24 +97,26 @@ class App:
                 mask.set_at((i % grid, i // grid), (0, 0, 0, 255 - opacity if opening else opacity))
             self.screen.blit(image, (0, 0))
             self.screen.blit(pygame.transform.scale(mask, self.screen.get_size()), (0, 0))
-            pygame.display.flip()
+            self.present()
             self.clock.tick(self.fps)
 
     def menu(self, background, buttons, title=None, escape="quit"):
         while True:
             self.screen.blit(background, (0, 0))
+            if title == "Пауза":
+                self.view.text("Shift   Рывок     /     Пробел   Импульс     /     F11   Полный экран", (400, 165), GOLD)
             if title:
                 panel = pygame.Rect(160, 200, 480, 400)
                 pygame.draw.rect(self.screen, (36, 25, 18), panel, border_radius=14)
                 pygame.draw.rect(self.screen, (175, 130, 75), panel, 3, border_radius=14)
                 self.view.label(title, (400, 262), GOLD, large=True)
             for _, label, rect in buttons:
-                hover = rect.collidepoint(pygame.mouse.get_pos())
+                hover = rect.collidepoint(self.pointer(pygame.mouse.get_pos()))
                 pygame.draw.rect(self.screen, (91, 56, 23) if hover else (32, 21, 14), rect, border_radius=6)
                 pygame.draw.rect(self.screen, GOLD if hover else (156, 122, 76), rect, 2, border_radius=6)
                 self.view.label(label, rect.center, GOLD if hover else WHITE)
-            pygame.display.flip()
-            for event in pygame.event.get():
+            self.present()
+            for event in self.events():
                 if event.type == pygame.QUIT:
                     return "quit"
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
@@ -95,33 +132,79 @@ class App:
             value = "вкл" if self.transitions else "выкл"
             action = self.menu(self.assets.title, [
                 ("fps", f"Лимит FPS  ·  {self.fps}", pygame.Rect(220, 320, 360, 58)),
-                ("effects", f"Переходы  ·  {value}", pygame.Rect(220, 400, 360, 58)),
-                ("menu", "Назад", pygame.Rect(220, 500, 360, 58)),
+                ("effects", f"Переходы  ·  {value}", pygame.Rect(220, 395, 360, 58)),
+                ("audio", "Звук  ·  " + ("вкл" if self.audio.enabled else "выкл"),
+                 pygame.Rect(220, 462, 360, 46)),
+                ("menu", "Назад", pygame.Rect(220, 516, 360, 51)),
             ], "Настройки", escape="menu")
             if action == "fps":
                 self.fps = FPS_OPTIONS[(FPS_OPTIONS.index(self.fps) + 1) % len(FPS_OPTIONS)]
+            elif action == "audio":
+                self.audio.enabled = bool(self.audio.clips) and not self.audio.enabled
+                self.audio.play("heal")
             elif action == "effects":
                 self.transitions = not self.transitions
             else:
                 return action
 
+    def reward(self, player):
+        choices = offer(player.items)
+        background = self.screen.copy()
+        self.audio.play("reward")
+        while True:
+            buttons = self.view.reward_panel(background, choices, self.pointer(pygame.mouse.get_pos()))
+            self.present()
+            for event in self.events():
+                if event.type == pygame.QUIT:
+                    return False
+                for index, rect in enumerate(buttons):
+                    key = event.type == pygame.KEYDOWN and event.key == pygame.K_1 + index
+                    click = (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                             and rect.collidepoint(event.pos))
+                    if key or click:
+                        player.equip(choices[index])
+                        self.audio.play("heal")
+                        return True
+            self.clock.tick(self.fps)
+
     def play(self):
         game = Simulation()
         self.view.draw(game.world)
-        pygame.display.flip()
+        self.present()
         self.clock.tick()
         while True:
             elapsed = self.clock.tick(self.fps)
-            for event in pygame.event.get():
+            for event in self.events():
                 if event.type == pygame.QUIT:
                     return "quit"
+                if event.type == pygame.KEYDOWN:
+                    if event.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
+                        game.world.dash = True
+                    elif event.key == pygame.K_SPACE:
+                        game.world.pulse = True
+                    elif event.key == pygame.K_ESCAPE:
+                        action = self.menu(self.screen.copy(), [
+                            ("resume", "Продолжить", pygame.Rect(245, 318, 310, 62)),
+                            ("play", "Начать заново", pygame.Rect(245, 400, 310, 62)),
+                            ("menu", "В главное меню", pygame.Rect(245, 482, 310, 62)),
+                        ], "Пауза", escape="resume")
+                        if action != "resume":
+                            return action
+                        self.clock.tick()
+                        elapsed = 0
+                        break
             result = game.advance(elapsed, *controls(pygame.key.get_pressed()))
+            for sound in set(game.world.sounds):
+                self.audio.play(sound)
+            game.world.sounds.clear()
             if result == "dead":
                 return self.menu(self.screen.copy(), [
                     ("play", "Начать заново", pygame.Rect(245, 330, 310, 64)),
                     ("quit", "Выйти", pygame.Rect(245, 420, 310, 64)),
                 ], "Вы проиграли")
             if result in ("transition", "win"):
+                if result == "transition" and not self.reward(game.world.player):
+                    return "quit"
                 self.dissolve(self.screen.copy(), 500, opening=False)
                 if result == "win":
                     self.dissolve(self.assets.ending, 3000)
@@ -132,7 +215,7 @@ class App:
                 self.dissolve(self.screen.copy(), 500)
                 self.clock.tick()
             self.view.draw(game.world)
-            pygame.display.flip()
+            self.present()
 
     def run(self):
         self.dissolve(self.assets.title, 4000)

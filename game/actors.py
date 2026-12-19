@@ -37,6 +37,8 @@ class Bullet(Moving):
     def __init__(self, center, velocity, hostile=False):
         super().__init__(center, (12, 12) if hostile else (64, 32))
         self.velocity = velocity
+        self.damage = 1
+        self.hits = set()
         self.formula = None if hostile else random.randrange(4)
 
     def advance(self):
@@ -47,21 +49,69 @@ class Bullet(Moving):
 class Player(Moving):
     def __init__(self):
         super().__init__((SIZE // 2, SIZE // 2), (PLAYER_SIZE, PLAYER_SIZE))
-        self.lives = LIVES
+        self.lives = self.max_lives = LIVES
+        self.items = []
+        self.revived = False
+        self.dash_ticks = self.dash_wait = self.burst = 0
+        self.pulse_wait = 0
+        self.volleys = 0
+        self.heading = Vector2(1, 0)
         self.protection = PROTECTION
         self.cooldown = 0
 
-    def update(self, movement, aim, bounds, shots):
+    def equip(self, key):
+        if key in self.items:
+            return
+        self.items.append(key)
+        if key == "bag":
+            self.max_lives += 1
+            self.lives += 1
+        if key == "shoes":
+            self.dash_wait = min(self.dash_wait, HZ)
+        if key == "battery":
+            self.pulse_wait //= 2
+
+    def update(self, movement, aim, bounds, shots, dash=False):
         self.cooldown = max(0, self.cooldown - 1)
-        self.move(direction(movement) * PLAYER_SPEED, bounds)
+        self.dash_wait = max(0, self.dash_wait - 1)
+        self.pulse_wait = max(0, self.pulse_wait - 1)
+        self.burst = max(0, self.burst - 1)
+        if movement and not self.dash_ticks:
+            self.heading = direction(movement)
+        if dash and not self.dash_wait:
+            self.dash_ticks = 9
+            self.dash_wait = HZ if "shoes" in self.items else 2 * HZ
+            self.protection = max(self.protection, 14)
+            if "infinity" in self.items:
+                self.burst = HZ
+                self.cooldown = 0
+        if self.dash_ticks:
+            self.move(self.heading * 16, bounds)
+            self.dash_ticks -= 1
+        else:
+            speed = PLAYER_SPEED * (1.3 if "coffee" in self.items else 1)
+            self.move(direction(movement) * speed, bounds)
         if aim and not self.cooldown:
-            shots.append(Bullet(self.rect.center, direction(aim) * SHOT_SPEED))
-            self.cooldown = SHOT_DELAY
+            self.volleys += 1
+            damage = 2 if "notes" in self.items else 1
+            if "crit" in self.items and self.volleys % 3 == 0:
+                damage *= 2
+            velocity = direction(aim) * SHOT_SPEED
+            for offset in ((-12, 12) if "phone" in self.items else (0,)):
+                shot = Bullet(self.pos + direction(aim).rotate(90) * offset, velocity)
+                shot.damage = damage
+                shots.append(shot)
+            self.cooldown = 20 if "calculator" in self.items else SHOT_DELAY
+            if self.burst:
+                self.cooldown //= 4
 
     def hit(self):
         if not self.protection:
             self.lives -= 1
             self.protection = PROTECTION
+            if self.lives == 0 and "id" in self.items and not self.revived:
+                self.lives = 1
+                self.revived = True
 
 
 class Enemy(Moving):
