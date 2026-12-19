@@ -9,6 +9,7 @@ from .actors import (
     Bee, Boss, Chicken, Cow, Goat, Hive, Kit, Pig, Player, Rabbit, Ram, Rooster,
 )
 from .market import Secret
+from .campaign import CHAPTERS, RouteBoss, Scout
 from .config import (
     DOOR_DEPTH, DOOR_WIDTH, FINAL_ROOM, HEAL_CHANCE, HZ, PROTECTION,
     ROOM_MARGINS, SIZE,
@@ -53,14 +54,24 @@ class World:
     def __init__(self):
         self.player = Player()
         self.sounds = []
+        self.chapter = 0
+        self.campaign = False
         self.secret_rooms = {random.choice((1, 2)): "cellar", random.choice((3, 4)): "study"}
         self.enter(1)
 
+    def begin_chapter(self, chapter):
+        self.campaign = True
+        self.chapter = chapter
+        self.secret_rooms = {random.choice((1, 2)): "cellar", random.choice((3, 4)): "study"}
+        self.player.lives = self.player.max_lives
+        self.player.pulse_wait = self.player.dash_wait = 0
+        self.enter(1, "bottom")
+
     def enter(self, room, entry=None):
         self.room = room
-        margin = ROOM_MARGINS[room - 1]
+        margin = 80 if self.chapter else ROOM_MARGINS[room - 1]
         self.bounds = pygame.Rect(margin, margin, SIZE - 2 * margin, SIZE - 2 * margin)
-        self.cover = [Block(pos, i % 2) for i, pos in enumerate(LAYOUTS[room - 1])]
+        self.cover = [Block(pos, i % 2) for i, pos in enumerate(LAYOUTS[(room - 1 + self.chapter) % len(LAYOUTS)])]
         self.player.cover = self.cover
         self.coins = []
         self.secret = None
@@ -89,11 +100,31 @@ class World:
             setattr(self.player.rect, entry, getattr(inner, entry))
             self.player.pos.update(self.player.rect.center)
         self.enemies = []
-        if room == FINAL_ROOM:
+        if self.chapter and room == FINAL_ROOM:
+            self.enemies.append(RouteBoss(self.chapter, (SIZE // 2, 150)))
+        elif self.chapter:
+            self.spawn_route_wave()
+        elif room == FINAL_ROOM:
             self.enemies.append(Boss((SIZE // 2, self.bounds.top + 20 + Boss.size[1] // 2)))
         else:
             for kind in WAVES[room - 1]:
                 self.enemies.append(kind(self.spawn_position(kind.size)))
+
+    def spawn_route_wave(self):
+        # Местные стрелки прикрывают преследователей и более тяжёлых противников.
+        guests = (
+            (), (Rooster, Ram, Hive, Rabbit), (Pig, Rooster, Cow, Ram),
+            (Bee, Bee, Hive, Rooster), (Rabbit, Pig, Rooster, Ram),
+            (Goat, Hive, Ram, Cow), (Ram, Goat, Rooster, Hive),
+        )
+        for kind in guests[self.chapter][:self.room]:
+            actor = kind(self.spawn_position(kind.size))
+            actor.max_hp += self.chapter
+            actor.hp = actor.max_hp
+            self.enemies.append(actor)
+        for i in range(4 + self.chapter // 3):
+            pos = self.spawn_position(Scout.size)
+            self.enemies.append(Scout(pos, self.chapter, i < 1 + self.room // 2))
 
     def spawn_position(self, size):
         rect = pygame.Rect((0, 0), size)
@@ -137,6 +168,9 @@ class World:
     def update_enemies(self):
         for enemy in self.enemies[:]:
             enemy.update(self.player, self.bounds, self.hostile)
+            if isinstance(enemy, RouteBoss) and enemy.zones:
+                self.drops.extend(enemy.zones)
+                enemy.zones.clear()
             if isinstance(enemy, Hive):
                 enemy.spawn_timer -= 1
                 if enemy.spawn_timer <= 0:
@@ -200,7 +234,7 @@ class World:
                     self.enemies.remove(enemy)
                     if self.room != FINAL_ROOM and not isinstance(enemy, Bee):
                         self.coins.append((enemy.pos.copy(), 5 + enemy.max_hp * 2))
-                    if isinstance(enemy, Boss):
+                    if isinstance(enemy, (Boss, RouteBoss)):
                         self.hostile.clear()
                         self.enemies.clear()
                         self.drops.clear()
@@ -212,9 +246,11 @@ class World:
                         pickup.center = enemy.rect.center
                         self.pickups.append(pickup)
                     self.effects.append(("burst", enemy.rect.center, 18, 0))
-                elif isinstance(enemy, Boss) and enemy.change_phase():
+                elif isinstance(enemy, (Boss, RouteBoss)) and enemy.change_phase():
                     self.banner = ("В сарай, живо!" if enemy.phase == 2
                                    else "Всё, завожу трактор!")
+                    if isinstance(enemy, RouteBoss):
+                        self.banner = f"Фаза {enemy.phase}  ·  {CHAPTERS[self.chapter].boss}"
                     self.banner_ticks = 100
                     self.sounds.append("phase")
                     self.drops.clear()
@@ -232,7 +268,7 @@ class World:
             self.exit_side = random.choice(tuple(OPPOSITE))
         self.door = doorway(self.bounds, self.exit_side)
         if self.hidden is not None:
-            self.banner = "Разбей мерцающий ящик" if self.hatch is None else "Открыт тайник"
+            self.banner = "Разбей мерцающее укрытие" if self.hatch is None else "Открыт тайник"
             self.banner_ticks = 3 * HZ
 
     def step(self, movement, aim):
@@ -242,7 +278,7 @@ class World:
             actor.cover = () if isinstance(actor, Bee) else self.cover
         player = self.player
         self.effects = [(kind, pos, age - 1, n) for kind, pos, age, n in self.effects if age > 1]
-        previous = player.lives, player.revived
+        previous = player.lives, player.revived, player.armor
         count = len(self.shots)
         player.update(movement, aim, self.bounds, self.shots, self.dash)
         if len(self.shots) > count:
@@ -257,7 +293,7 @@ class World:
             self.effects.append(("pulse", player.rect.center, 24, 0))
             self.sounds.append("pulse")
             for enemy in self.enemies:
-                if not isinstance(enemy, (Boss, Hive)):
+                if not isinstance(enemy, (Boss, RouteBoss, Hive)):
                     enemy.move((enemy.pos - player.pos).normalize() * 110
                                if enemy.pos != player.pos else Vector2(110, 0), self.bounds)
         self.dash = self.pulse = False
@@ -290,7 +326,7 @@ class World:
             if bullet.rect.colliderect(player.rect):
                 self.hostile.remove(bullet)
                 player.hit()
-        if previous != (player.lives, player.revived):
+        if previous != (player.lives, player.revived, player.armor):
             self.sounds.append("hurt")
             self.effects.append(("hurt", player.rect.center, 12, 0))
         if player.lives <= 0:
@@ -302,10 +338,16 @@ class World:
                 self.sounds.append("heal")
         player.protection = max(0, player.protection - 1)
 
+        if self.enemies:
+            player.power = max(0, player.power - 1)
+            player.guard = max(0, player.guard - 1)
         if not self.enemies and self.door is None:
             self.open_exit()
         if self.door is not None and player.rect.colliderect(self.door):
             if self.room == FINAL_ROOM:
+                if self.campaign and self.chapter + 1 < len(CHAPTERS):
+                    self.begin_chapter(self.chapter + 1)
+                    return "chapter"
                 return "win"
             self.enter(self.room + 1, OPPOSITE[self.exit_side])
             return "transition"

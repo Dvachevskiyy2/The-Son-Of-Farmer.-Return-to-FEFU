@@ -35,8 +35,22 @@ ITEMS = {
 }
 
 
+SUPPLIES = {
+    "armor": Item("Каска", "Поглотит один удар", 1, "Щ"),
+    "power": Item("Шоколадка", "+1 к урону на 20 секунд боя", 1, "+"),
+    "rush": Item("Крепкий чай", "Быстрая стрельба на 10 секунд", 2, "»"),
+    "guard": Item("Талисман", "+8 секунд защиты", 1, "З"),
+}
+ITEMS.update(SUPPLIES)
+
+
+def available(owned):
+    pool = [key for key in ITEMS if key not in owned and key not in SUPPLIES]
+    return pool if len(pool) >= 3 else pool + list(SUPPLIES)
+
+
 def offer(owned):
-    pool = [key for key in ITEMS if key not in owned]
+    pool = available(owned)
     result = []
     for _ in range(3):
         weights = [TIERS[ITEMS[key].tier][2] for key in pool]

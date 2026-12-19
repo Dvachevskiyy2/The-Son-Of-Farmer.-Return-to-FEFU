@@ -6,7 +6,7 @@ import pygame
 from pygame import Vector2
 
 from .actors import direction
-from .rewards import ITEMS, offer
+from .rewards import ITEMS, SUPPLIES, available, offer
 
 SHOP_ROOMS = (2, 4)
 PRICES = (42, 56, 70, 90)
@@ -58,6 +58,9 @@ class Market:
             self.message = "Не хватает на доставку."
         else:
             pool = [k for k in ITEMS if k not in self.player.items and k not in self.goods]
+            regular = [key for key in pool if key not in SUPPLIES]
+            if len(regular) >= len(slots):
+                pool = regular
             for i, key in zip(slots, random.sample(pool, len(slots))):
                 self.goods[i] = key
             self.player.money -= REROLL
@@ -77,7 +80,7 @@ class Secret:
     def __init__(self, player, kind):
         self.player = player
         self.kind = kind
-        self.item = random.choice([key for key in ITEMS if key not in player.items])
+        self.item = random.choice(available(player.items))
         self.pos = Vector2(400, 523)
         self.left = False
         self.claimed = None

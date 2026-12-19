@@ -3,6 +3,8 @@
 import pygame
 
 from .actors import Boss, Charger
+from .campaign import CHAPTERS, RouteBoss, Scout
+from .route_art import character, location, obstacle
 from .farm_art import add_sprites
 from .market_view import coin
 from .rewards import ITEMS, TIERS
@@ -42,6 +44,18 @@ class Renderer:
         self.screen.blit(image, image.get_rect(center=center))
 
     def enemy(self, enemy, ticks):
+        if isinstance(enemy, (RouteBoss, Scout)):
+            image = character(enemy.name, enemy.left)
+            rect = image.get_rect(midbottom=enemy.rect.midbottom)
+            rect.y -= int(3 * sin(ticks / 8))
+            self.screen.blit(image, rect)
+            if isinstance(enemy, Scout):
+                if enemy.ranged:
+                    pygame.draw.circle(self.screen, "#fc7647", rect.midtop, 5)
+                if enemy.hp < enemy.max_hp:
+                    pygame.draw.rect(self.screen, BLACK, (rect.x, rect.y-11, rect.w, 5))
+                    pygame.draw.rect(self.screen, RED, (rect.x, rect.y-11, rect.w*enemy.hp//enemy.max_hp, 5))
+            return
         tractor = isinstance(enemy, Boss) and enemy.phase == 3
         name = "tractor" if tractor else enemy.name
         flip = enemy.left != (name in ("goat", "father"))
@@ -68,7 +82,11 @@ class Renderer:
             rect = pygame.Rect(158 + i * 17, 17, 15, 15)
             pygame.draw.rect(self.screen, RED, rect)
             pygame.draw.rect(self.screen, BLACK, rect, 1)
-        if world.enemies and isinstance(world.enemies[0], Boss):
+        if world.campaign and world.room != FINAL_ROOM:
+            pygame.draw.rect(self.screen, (44, 30, 21), (251, 5, 297, 39), border_radius=6)
+            chapter = CHAPTERS[world.chapter]
+            self.label(f"{world.chapter+1}/7   ·   {chapter.name}", (400, 24), chapter.color)
+        if world.enemies and isinstance(world.enemies[0], (Boss, RouteBoss)):
             boss = world.enemies[0]
             bar = pygame.Rect(245, 8, SIZE - 265, 34)
             pygame.draw.rect(self.screen, (94, 20, 20), bar)
@@ -76,6 +94,10 @@ class Renderer:
             fill.width = bar.width * boss.hp // boss.max_hp
             pygame.draw.rect(self.screen, RED, fill)
             pygame.draw.rect(self.screen, BLACK, bar, 2)
+            if isinstance(boss, RouteBoss):
+                name = CHAPTERS[world.chapter].boss
+                self.label(f"{name}   ·   {boss.phase}/3     {boss.hp}/{boss.max_hp}", bar.center)
+                return
             stage = ("Картошка", "Подмога", "Трактор")[boss.phase - 1]
             self.label(f"БАТЯ   {boss.phase}/3   ·   {stage}     {boss.hp}/{boss.max_hp}", bar.center)
 
@@ -89,7 +111,8 @@ class Renderer:
             for y in range(hatch.top + 10, hatch.bottom - 5, 14):
                 pygame.draw.rect(screen, "#bb8153", (hatch.x+10, y, 54, 6))
         for block in world.cover:
-            screen.blit(self.assets.cover[block.hay], block.rect)
+            image = obstacle(world.chapter, block.hay) if world.chapter else self.assets.cover[block.hay]
+            screen.blit(image, block.rect)
             if block is world.hidden:
                 x, y = block.rect.midtop
                 for i in range(3):
@@ -115,12 +138,23 @@ class Renderer:
             pygame.draw.circle(screen, GOLD, pos, int(68 * delay / HZ), 2)
             self.label("!", pos, GOLD, True)
             if delay < 20:
-                hay = self.assets.cover[1]
+                hay = obstacle(world.chapter, True) if world.chapter else self.assets.cover[1]
                 screen.blit(hay, hay.get_rect(center=(pos[0], pos[1] - delay * 12)))
 
     def projectile(self, shot):
         pos = pygame.Vector2(shot.rect.center)
-        if shot.kind == "potato":
+        if shot.kind not in ("normal", "potato", "fork"):
+            pygame.draw.circle(self.screen, BLACK, pos, 9)
+            pygame.draw.circle(self.screen, "#d94b3a", pos, 7)
+            if shot.kind == "warden":
+                pygame.draw.circle(self.screen, GOLD, pos, 5, 2)
+                pygame.draw.line(self.screen, GOLD, pos + (0, 5), pos + (0, 14), 3)
+                pygame.draw.line(self.screen, GOLD, pos + (0, 12), pos + (5, 12), 3)
+            elif shot.kind in ("prof", "exam"):
+                self.text("+" if shot.kind == "prof" else "!", pos, WHITE)
+            else:
+                pygame.draw.circle(self.screen, GOLD, pos, 4)
+        elif shot.kind == "potato":
             pygame.draw.circle(self.screen, (50, 20, 12), pos, 10)
             pygame.draw.circle(self.screen, (225, 160, 76), pos, 8)
             pygame.draw.circle(self.screen, (127, 66, 31), pos + (3, -3), 2)
@@ -138,7 +172,8 @@ class Renderer:
 
     def draw(self, world):
         screen = self.screen
-        screen.blit(self.assets.rooms[world.room], (0, 0))
+        bg = location(world.chapter, world.room) if world.chapter else self.assets.rooms[world.room]
+        screen.blit(bg, (0, 0))
         self.arena(world)
         for rect in world.pickups:
             pygame.draw.rect(screen, WHITE, rect)
@@ -158,7 +193,7 @@ class Renderer:
         player = world.player
         image = self.assets.player[int(player.left)]
         screen.blit(image, image.get_rect(midbottom=player.rect.midbottom))
-        if player.protection and (player.protection // 10) % 2:
+        if player.guard or (player.protection and (player.protection // 10) % 2):
             screen.blit(self.shield, self.shield.get_rect(center=player.rect.center))
         self.effects(world)
         self.hud(world)
@@ -175,7 +210,7 @@ class Renderer:
             self.text(prompt, (400, 715), GOLD)
         if world.banner_ticks:
             pygame.draw.rect(screen, (43, 26, 21), (210, 45, 380, 31), border_radius=6)
-            self.label(world.banner, (400, 60), GOLD)
+            self.text(world.banner, (400, 60), GOLD)
 
     def text(self, value, center, color=WHITE):
         label = self.small.render(value, True, color)
@@ -187,6 +222,14 @@ class Renderer:
             pygame.draw.rect(self.screen, (30, 21, 21), (x, 761, 192, 32), border_radius=6)
             value = f"{name}   {timer/HZ:.1f}" if timer else name
             self.text(value, (x + 96, 777), (211, 186, 152) if timer else GOLD)
+        if player.armor or player.power or player.guard or player.burst > HZ:
+            parts = []
+            if player.armor:
+                parts.append(f"Щит ×{player.armor}")
+            for label, ticks in (("Урон", player.power), ("Защита", player.guard), ("Темп", player.burst)):
+                if ticks:
+                    parts.append(f"{label} {(ticks+HZ-1)//HZ}с")
+            self.text("   ".join(parts), (400, 739), GOLD)
         for i, key in enumerate(player.items):
             item = ITEMS[key]
             color = TIERS[item.tier][1]
@@ -195,7 +238,7 @@ class Renderer:
             width = min(40, 246 // len(player.items))
             x = 406 + width//2 + i * width
             pygame.draw.rect(self.screen, (32, 21, 20), (x-width//2, 761, width-1, 32), border_radius=6)
-            self.text(item.symbol, (x, 777), color)
+            self.text(item.symbol if width >= 25 else item.symbol[:1], (x, 777), color)
         pygame.draw.rect(self.screen, (32, 21, 20), (659, 761, 129, 32), border_radius=6)
         self.text("Esc   Пауза", (723, 777))
 
@@ -226,7 +269,7 @@ class Renderer:
         shade.fill((12, 8, 22, 185))
         screen.blit(shade, (0, 0))
         self.label("Выбери улучшение", (400, 122), GOLD, large=True)
-        self.text("Один предмет до конца забега", (400, 167))
+        self.text("Выбери один бонус", (400, 167))
         buttons = []
         for i, key in enumerate(choices):
             item = ITEMS[key]

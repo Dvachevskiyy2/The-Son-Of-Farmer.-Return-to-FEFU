@@ -77,6 +77,7 @@ class Player(Moving):
         self.lives = self.max_lives = LIVES
         self.items = []
         self.money = 0
+        self.armor = self.power = self.guard = 0
         self.revived = False
         self.dash_ticks = self.dash_wait = self.burst = 0
         self.pulse_wait = 0
@@ -87,6 +88,18 @@ class Player(Moving):
 
     def equip(self, key):
         if key in self.items:
+            return
+        if key == "armor":
+            self.armor += 1
+            return
+        if key == "power":
+            self.power += 20 * HZ
+            return
+        if key == "rush":
+            self.burst += 10 * HZ
+            return
+        if key == "guard":
+            self.guard += 8 * HZ
             return
         self.items.append(key)
         if key == "bag":
@@ -109,7 +122,7 @@ class Player(Moving):
             self.dash_wait = HZ if "shoes" in self.items else 2 * HZ
             self.protection = max(self.protection, 14)
             if "infinity" in self.items:
-                self.burst = HZ
+                self.burst = max(HZ, self.burst)
                 self.cooldown = 0
         if self.dash_ticks:
             self.move(self.heading * 16, bounds)
@@ -119,7 +132,7 @@ class Player(Moving):
             self.move(direction(movement) * speed, bounds)
         if aim and not self.cooldown:
             self.volleys += 1
-            damage = 2 if "notes" in self.items else 1
+            damage = 1 + int("notes" in self.items) + int(self.power > 0)
             if "crit" in self.items and self.volleys % 3 == 0:
                 damage *= 2
             velocity = direction(aim) * SHOT_SPEED
@@ -132,7 +145,11 @@ class Player(Moving):
                 self.cooldown //= 4
 
     def hit(self):
-        if not self.protection:
+        if not self.protection and not self.guard:
+            if self.armor:
+                self.armor -= 1
+                self.protection = PROTECTION
+                return
             self.lives -= 1
             self.protection = PROTECTION
             if self.lives == 0 and "id" in self.items and not self.revived:

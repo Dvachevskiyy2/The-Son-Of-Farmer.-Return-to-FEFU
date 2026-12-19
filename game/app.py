@@ -1,10 +1,13 @@
 """Окно, меню, переходы и основной цикл."""
 
 import random
+from copy import deepcopy
 
 import pygame
 
 from .assets import Assets
+from .campaign import CHAPTERS
+from .route_art import character, location
 from .audio import Audio
 from .market import Market, SHOP_ROOMS
 from .market_view import MarketView
@@ -47,6 +50,7 @@ class App:
         self.view = Renderer(self.screen, self.assets)
         self.market_view = MarketView(self.view)
         self.clock = pygame.time.Clock()
+        self.campaign_start = None
         self.fps = 60
         self.transitions = True
 
@@ -215,8 +219,53 @@ class App:
             self.market_view.secret(room)
             self.present()
 
+    def choose_chapter(self):
+        background = self.assets.title.copy()
+        background.fill((45, 37, 46), special_flags=pygame.BLEND_RGB_MULT)
+        self.screen.blit(background, (0, 0))
+        self.view.label("Дорога в ДВФУ", (400, 57), GOLD, True)
+        self.view.text("Начни с фермы или выбери главу для быстрого старта", (400, 100))
+        buttons = []
+        for i, chapter in enumerate(CHAPTERS):
+            y = 131 + 78*i
+            self.view.text(chapter.boss, (561, y + 31), chapter.color)
+            buttons.append((i, f"{i+1}   {chapter.name}", pygame.Rect(88, y, 315, 61)))
+        buttons.append(("menu", "Назад", pygame.Rect(256, 704, 288, 57)))
+        return self.menu(self.screen.copy(), buttons, escape="menu")
+
+    def introduction(self, world):
+        index = world.chapter
+        chapter = CHAPTERS[index]
+        back = location(index, 5) if index else self.assets.rooms[5]
+        self.screen.blit(back, (0, 0))
+        panel = pygame.Rect(65, 122, 670, 556)
+        pygame.draw.rect(self.screen, "#211c29", panel, border_radius=16)
+        pygame.draw.rect(self.screen, chapter.color, panel, 3, border_radius=16)
+        self.view.text(f"ГЛАВА {index + 1} ИЗ {len(CHAPTERS)}", (400, 174), GOLD)
+        self.view.label(chapter.name, (400, 224), chapter.color, True)
+        avatar = character(chapter.sprite, False) if index else self.assets.enemies["father"][0]
+        self.screen.blit(avatar, avatar.get_rect(center=(400, 346)))
+        self.view.label(chapter.boss, (400, 446))
+        self.view.text(chapter.quote, (400, 488), GOLD)
+        self.view.text("Здоровье восстановлено   ·   " + str(world.player.money) + " руб.", (400, 536))
+        return self.menu(self.screen.copy(), [
+            ("continue", "В путь", pygame.Rect(265, 576, 270, 62)),
+        ], escape="menu")
+
     def play(self):
         game = Simulation()
+        if self.campaign_start is not None:
+            world = game.world
+            # При старте с середины выдаём базовый набор для более крепких противников.
+            kit = ("notes", "calculator", "phone", "bag", "crit", "integral", "shoes", "laptop")
+            if self.campaign_start:
+                for key in kit[:self.campaign_start + 2]:
+                    world.player.equip(key)
+            world.begin_chapter(self.campaign_start)
+            checkpoint = deepcopy(world)
+            action = self.introduction(world)
+            if action != "continue":
+                return action
         self.view.draw(game.world)
         self.present()
         self.clock.tick()
@@ -253,7 +302,22 @@ class App:
             for sound in set(game.world.sounds):
                 self.audio.play(sound)
             game.world.sounds.clear()
-            if result == "dead":
+            if result == "chapter":
+                checkpoint = deepcopy(game.world)
+                action = self.introduction(game.world)
+                if action != "continue":
+                    return action
+                self.clock.tick()
+            if result == "dead" and game.world.campaign:
+                action = self.menu(self.screen.copy(), [
+                    ("retry", "Повторить главу", pygame.Rect(245, 330, 310, 64)),
+                    ("menu", "В главное меню", pygame.Rect(245, 420, 310, 64)),
+                ], "Вы проиграли")
+                if action != "retry":
+                    return action
+                game.world = deepcopy(checkpoint)
+                self.clock.tick()
+            elif result == "dead":
                 return self.menu(self.screen.copy(), [
                     ("play", "Начать заново", pygame.Rect(245, 330, 310, 64)),
                     ("quit", "Выйти", pygame.Rect(245, 420, 310, 64)),
@@ -265,6 +329,16 @@ class App:
                     if game.world.room - 1 in SHOP_ROOMS and not self.shop(game.world.player):
                         return "quit"
                 self.dissolve(self.screen.copy(), 500, opening=False)
+                if result == "win" and game.world.campaign:
+                    self.screen.blit(location(len(CHAPTERS)-1, 5), (0, 0))
+                    pygame.draw.rect(self.screen, "#241b2f", (55, 202, 690, 395), border_radius=16)
+                    self.view.label("Сессия закрыта!", (400, 280), GOLD, True)
+                    self.view.label("Добро пожаловать обратно в ДВФУ", (400, 346))
+                    self.view.text("7 глав пройдено" if not self.campaign_start else "Последний билет сдан",
+                                   (400, 404), GOLD)
+                    return self.menu(self.screen.copy(), [
+                        ("menu", "В главное меню", pygame.Rect(225, 470, 350, 60)),
+                    ], escape="menu")
                 if result == "win":
                     self.dissolve(self.assets.ending, 3000)
                     return self.menu(self.assets.ending, [
@@ -282,10 +356,21 @@ class App:
         while state != "quit":
             if state == "menu":
                 state = self.menu(self.assets.title, [
-                    ("play", "ИГРАТЬ", pygame.Rect(542, 580, 230, 55)),
+                    ("campaign", "КАМПАНИЯ", pygame.Rect(542, 508, 230, 55)),
+                    ("farm", "ФЕРМА", pygame.Rect(542, 580, 230, 55)),
                     ("settings", "НАСТРОЙКИ", pygame.Rect(542, 652, 230, 55)),
                     ("quit", "ВЫХОД", pygame.Rect(542, 724, 230, 55)),
                 ])
+            elif state == "campaign":
+                choice = self.choose_chapter()
+                if isinstance(choice, int):
+                    self.campaign_start = choice
+                    state = "play"
+                else:
+                    state = choice
+            elif state == "farm":
+                self.campaign_start = None
+                state = "play"
             elif state == "settings":
                 state = self.settings()
             elif state == "play":
